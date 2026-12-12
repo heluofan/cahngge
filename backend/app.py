@@ -50,6 +50,7 @@ PYMSS_MODEL_DIR = Path(
 PROFILE_ID = "wakaba-mutsumi"
 PROFILE_NAME = "若叶睦"
 RVC_DIR = Path(os.getenv("RVC_DIR", str(ROOT / "third_party" / "rvc"))).resolve()
+RVC_EXPECTED_COMMIT = "4338f12c3c28c80b3ac015e2d0df66c41592746d"
 RVC_PYTHON = Path(os.getenv("RVC_PYTHON", str(ROOT / ".venv-rvc" / "bin" / "python"))).resolve()
 RVC_MODEL = Path(os.getenv("MUTSUMI_RVC_MODEL", str(DATA_DIR / "models" / PROFILE_ID / "mutsumi.pth"))).resolve()
 RVC_INDEX = Path(os.getenv("MUTSUMI_RVC_INDEX", str(DATA_DIR / "models" / PROFILE_ID / "added_IVF345_Flat_nprobe_1_mutsumi_v2.index"))).resolve()
@@ -323,9 +324,24 @@ def rvc_runtime_ready() -> bool:
         RVC_DIR / "infer" / "vc" / "pipeline.py",
         RVC_DIR / "infer" / "hubert.py",
         RVC_DIR / "tools" / "pymss" / "cli.py",
+        RVC_DIR / "assets" / "hubert_base" / "config.json",
+        RVC_DIR / "assets" / "hubert_base" / "preprocessor_config.json",
+        RVC_DIR / "assets" / "hubert_base" / "pytorch_model.bin",
+        RVC_DIR / "assets" / "rmvpe" / "rmvpe.pt",
         ROOT / "scripts" / "infer_mutsumi_rvc.py",
     )
-    return RVC_PYTHON.is_file() and all(path.is_file() for path in required)
+    if not RVC_PYTHON.is_file() or not all(path.is_file() for path in required):
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(RVC_DIR), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return result.returncode == 0 and result.stdout.strip() == RVC_EXPECTED_COMMIT
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def profile_engine() -> str | None:
