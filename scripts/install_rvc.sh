@@ -87,6 +87,8 @@ HUBERT_MARKER="$HUBERT_DIR/.cahngge-source-revision"
 hubert_asset_is_valid() {
   [[ -f "$HUBERT_MARKER" ]] || return 1
   [[ "$(cat "$HUBERT_MARKER")" == "$HUBERT_REVISION" ]] || return 1
+  [[ -s "$HUBERT_DIR/preprocessor_config.json" ]] || return 1
+  [[ -s "$HUBERT_DIR/pytorch_model.bin" ]] || return 1
   "$ROOT/.venv-rvc/bin/python" - "$HUBERT_DIR/config.json" <<'PY'
 import json, sys
 from pathlib import Path
@@ -114,15 +116,16 @@ if ! hubert_asset_is_valid; then
   # silently reused. Download the exact RVC asset revision into assets/.
   rm -rf "$HUBERT_DIR"
   mkdir -p "$RVC_DIR/assets"
-  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" "$HUBERT_REVISION" <<'PY'
+  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" "$HUBERT_REPO" "$HUBERT_REVISION" <<'PY'
 import json, sys
 from pathlib import Path
 from huggingface_hub import snapshot_download
 
 assets = Path(sys.argv[1])
-revision = sys.argv[2]
+repo_id = sys.argv[2]
+revision = sys.argv[3]
 snapshot_download(
-    repo_id="lj1995/VoiceConversionWebUI",
+    repo_id=repo_id,
     revision=revision,
     local_dir=str(assets),
     allow_patterns=[
@@ -146,7 +149,7 @@ for name in ("config.json", "preprocessor_config.json", "pytorch_model.bin"):
     if not path.is_file() or path.stat().st_size == 0:
         raise SystemExit(f"Required RVC ContentVec asset missing or empty: {path}")
 (hubert / ".cahngge-source-revision").write_text(revision + "\n", encoding="utf-8")
-print(f"Verified RVC ContentVec checkpoint: lj1995/VoiceConversionWebUI@{revision}")
+print(f"Verified RVC ContentVec checkpoint: {repo_id}@{revision}")
 PY
 fi
 
