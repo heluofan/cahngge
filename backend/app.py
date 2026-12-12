@@ -1052,7 +1052,43 @@ def get_job(job_id: str) -> dict[str, Any]:
         job = JOBS.get(job_id)
         if not job:
             raise HTTPException(status_code=404, detail="任务不存在或服务重启后任务记录已清空。")
-        return {key: value for key, value in job.items() if key != "output_path"}
+        payload = {
+            key: value
+            for key, value in job.items()
+            if key not in {"output_path", "artifact_paths"}
+        }
+        artifact_paths = dict(job.get("artifact_paths") or {})
+    payload["artifacts"] = {
+        name: f"/api/jobs/{job_id}/artifacts/{name}"
+        for name, path in artifact_paths.items()
+        if name in {"source_vocal", "converted_vocal", "instrumental"}
+        and Path(path).is_file()
+    }
+    return payload
+
+
+@app.get("/api/jobs/{job_id}/artifacts/{artifact_name}")
+def download_job_artifact(job_id: str, artifact_name: str) -> FileResponse:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    allowed = {
+        "source_vocal": "分离后原始人声.wav",
+        "converted_vocal": "RVC转换后人声.wav",
+        "instrumental": "分离后伴奏.wav",
+    }
+    if artifact_name not in allowed:
+        raise HTTPException(status_code=404, detail="诊断音频不存在。")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        raw_path = (job or {}).get("artifact_paths", {}).get(artifact_name)
+    path = Path(raw_path) if raw_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="该诊断音频尚未生成。")
+    return FileResponse(
+        path,
+        media_type="audio/wav",
+        filename=allowed[artifact_name],
+    )
 
 
 @app.get("/api/jobs/{job_id}/download")
