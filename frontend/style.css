@@ -129,3 +129,5 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
 .model-link:hover { color: #ffd0e5; border-color: #ffd0e5; }
 
 .model-warning { display: block; margin-top: 6px; color: #b9a7a0; font-size: 8px; line-height: 1.5; }
+
+.settings-grid.rvc-mode { grid-template-columns: 1fr 1fr; }
