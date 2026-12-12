@@ -135,7 +135,8 @@ async function saveServerConnection() {
     await browseRemoteFolders(selectedOutputPath);
   } catch {
     selectedOutputPath = "outputs";
-    await browseRemoteFolders(".");
+    localStorage.setItem(OUTPUT_DIR_KEY, selectedOutputPath);
+    await browseRemoteFolders("outputs");
   }
   updateOutputFolderLabel();
   await refreshHealth();
@@ -338,8 +339,14 @@ $("testServerConnectionBtn").addEventListener("click", async () => {
 $("saveServerConnectionBtn").addEventListener("click", () => {
   saveServerConnection().catch(showFolderError);
 });
-$("serverUrlInput").addEventListener("input", () => { lastTestPassed = false; $("saveServerConnectionBtn").disabled = true; });
-$("serverTokenInput").addEventListener("input", () => { lastTestPassed = false; $("saveServerConnectionBtn").disabled = true; });
+function invalidateTestedConnection() {
+  lastTestPassed = false;
+  $("saveServerConnectionBtn").disabled = true;
+  updateServerConnectionUi(false, "连接信息已修改");
+  setHealth(false, "请重新测试服务器连接");
+}
+$("serverUrlInput").addEventListener("input", invalidateTestedConnection);
+$("serverTokenInput").addEventListener("input", invalidateTestedConnection);
 $("refreshRemoteFoldersBtn").addEventListener("click", () => browseRemoteFolders(remoteCurrentPath).catch(showFolderError));
 $("remoteFolderUpBtn").addEventListener("click", async () => {
   if (remoteCurrentPath === ".") return;
