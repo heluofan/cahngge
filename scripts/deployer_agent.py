@@ -264,7 +264,7 @@ def write_app_environment(target: Path, gpu_id: int) -> str:
         {
             "API_TOKEN": api_token,
             "WORKSPACE_ROOT": str(target / "data" / "workspace"),
-            "CORS_ORIGINS": "https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080",
+            "CORS_ORIGINS": "http://127.0.0.1:8765,http://localhost:8765",
             "BIND_HOST": "127.0.0.1",
             "PORT": str(APP_PORT),
             "GPU_ID": str(gpu_id),
