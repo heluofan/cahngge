@@ -1,0 +1,31 @@
+name: Basic validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Python syntax
+        run: python -m compileall -q backend
+      - name: Check browser JavaScript
+        run: node --check frontend/app.js
+      - name: Check installer syntax
+        run: bash -n scripts/install.sh
+      - name: Check required files
+        run: |
+          test -f frontend/index.html
+          test -f frontend/style.css
+          test -f frontend/app.js
+          test -f backend/app.py
