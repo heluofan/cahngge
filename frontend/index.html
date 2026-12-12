@@ -69,22 +69,25 @@
               <span id="profileBadge" class="status-badge pending"><i></i> 等待参考音频</span>
             </div>
           </div>
-          <div class="profile-instructions">
-            <strong>首次使用，需要配置一次参考音色</strong>
-            <p>上传 3–25 秒清晰、单人、少伴奏的参考声音。保存后，之后翻唱不必重复上传。</p>
+          <div class="profile-instructions" id="profileInstructions">
+            <strong>优先使用若叶睦专属 RVC 模型</strong>
+            <p id="profileInstructionsText">安装专属模型后，上传歌曲即可翻唱，无需参考音频。也可以使用 Seed-VC 参考音色备用方案。</p>
+            <a class="model-link" href="https://huggingface.co/TogetsuDo/mutsumi-rvc" target="_blank" rel="noreferrer">查看社区模型与授权说明 ↗</a>
           </div>
-          <label class="upload-box compact-upload" for="referenceFile">
-            <input id="referenceFile" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg">
-            <span class="upload-icon">↑</span>
-            <span><b id="referenceFileName">选择参考音频</b><small>WAV / MP3 / FLAC / M4A</small></span>
-          </label>
-          <audio id="referencePreview" class="audio-preview hidden" controls></audio>
-          <label class="check-row consent-row">
-            <input id="referenceConsent" type="checkbox">
-            <span>我有权使用这段参考音频，并允许在本地生成音色转换作品。</span>
-          </label>
-          <button id="saveProfileBtn" class="button button-secondary full-width" disabled>保存角色音色</button>
-          <div id="profileMessage" class="inline-message" aria-live="polite"></div>
+          <div id="referenceSetup">
+            <label class="upload-box compact-upload" for="referenceFile">
+              <input id="referenceFile" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg">
+              <span class="upload-icon">↑</span>
+              <span><b id="referenceFileName">选择参考音频</b><small>WAV / MP3 / FLAC / M4A</small></span>
+            </label>
+            <audio id="referencePreview" class="audio-preview hidden" controls></audio>
+            <label class="check-row consent-row">
+              <input id="referenceConsent" type="checkbox">
+              <span>我有权使用这段参考音频，并允许在本地生成音色转换作品。</span>
+            </label>
+            <button id="saveProfileBtn" class="button button-secondary full-width" disabled>保存角色音色</button>
+            <div id="profileMessage" class="inline-message" aria-live="polite"></div>
+          </div>
           <div class="privacy-note"><span>♢</span> 参考音频只保存在你的服务器，不会自动上传到第三方网站。</div>
         </section>
 
