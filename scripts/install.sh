@@ -55,18 +55,20 @@ python -m pip install -r requirements.txt
 
 mkdir -p third_party data/profiles/wakaba-mutsumi data/jobs data/tmp data/workspace/outputs
 
-if [[ ! -f .env ]]; then
+touch .env
+if ! grep -q '^API_TOKEN=.' .env; then
   API_TOKEN_VALUE="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-  cat > .env <<EOF
-API_TOKEN=\${API_TOKEN_VALUE}
-WORKSPACE_ROOT=\${ROOT}/data/workspace
-CORS_ORIGINS=https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080
-EOF
-  chmod 600 .env
-  echo "Created a private .env file with a new API token."
-else
-  echo ".env already exists; keeping existing server credentials."
+  printf 'API_TOKEN=%s\\n' "$API_TOKEN_VALUE" >> .env
+  echo "Generated a new private API token."
 fi
+if ! grep -q '^WORKSPACE_ROOT=' .env; then
+  printf 'WORKSPACE_ROOT=%s\\n' "$ROOT/data/workspace" >> .env
+fi
+if ! grep -q '^CORS_ORIGINS=' .env; then
+  printf 'CORS_ORIGINS=https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080\\n' >> .env
+fi
+chmod 600 .env
+echo "Private .env configuration is ready; existing values are preserved."
 
 if [[ ! -d third_party/seed-vc/.git ]]; then
   git clone --depth 1 https://github.com/Plachtaa/seed-vc.git third_party/seed-vc
