@@ -9,7 +9,7 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
     SUDO=""
     if [[ "${EUID}" -ne 0 ]]; then SUDO="sudo"; fi
     $SUDO apt-get update
-    $SUDO apt-get install -y ffmpeg git build-essential libsndfile1
+    $SUDO apt-get install -y ffmpeg git build-essential libsndfile1 python3-venv python3-dev
   else
     echo "Please install FFmpeg, Git, build-essential and libsndfile manually." >&2
     exit 1
