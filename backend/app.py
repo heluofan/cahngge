@@ -338,6 +338,8 @@ def health() -> dict[str, Any]:
         "profile_ready": profile_ready(),
         "profile_name": PROFILE_NAME,
         "workspace_label": WORKSPACE_ROOT.name,
+        "selected_physical_gpu_id": os.getenv("GPU_ID", "2"),
+        "visible_cuda_devices": int(os.getenv("CUDA_VISIBLE_DEVICES", "2").count(",") + 1),
         "token_configured": bool(API_TOKEN),
         **get_gpu_info(),
     }
