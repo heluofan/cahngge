@@ -434,3 +434,43 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
   .deploy-config-grid { grid-template-columns: 1fr; }
   .deploy-ready-dot { font-size: 8px; }
 }
+
+
+/* Local SSH connection form */
+.ssh-local-note {
+  margin: 0 0 16px;
+  color: var(--muted, #a7a7b2);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.ssh-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+.ssh-field-wide {
+  grid-column: 1 / -1;
+}
+.ssh-action-row {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ssh-security-note {
+  margin-top: 10px;
+  color: var(--muted, #a7a7b2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+@media (max-width: 620px) {
+  .ssh-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ssh-field-wide {
+    grid-column: auto;
+  }
+  .ssh-action-row > button {
+    width: 100%;
+  }
+}
