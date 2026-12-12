@@ -41,6 +41,12 @@ MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "250"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_AUDIO_MINUTES = int(os.getenv("MAX_AUDIO_MINUTES", "15"))
 DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
+PYMSS_VOCAL_MODEL = os.getenv(
+    "PYMSS_VOCAL_MODEL", "model_bs_roformer_ep_368_sdr_12.9628.ckpt"
+)
+PYMSS_MODEL_DIR = Path(
+    os.getenv("PYMSS_MODEL_DIR", str(DATA_DIR / "models" / "pymss"))
+).resolve()
 PROFILE_ID = "wakaba-mutsumi"
 PROFILE_NAME = "若叶睦"
 RVC_DIR = Path(os.getenv("RVC_DIR", str(ROOT / "third_party" / "rvc"))).resolve()
@@ -248,12 +254,12 @@ def calculate_vocal_gain_db(
             "转换结果疑似接近静音，已停止导出；请检查 RVC/Seed-VC 模型和转换日志。"
         )
 
-    target_mean_db = source_levels["mean_db"] + 3.0
+    target_mean_db = source_levels["mean_db"]
     if instrumental_levels is not None:
         target_mean_db = max(target_mean_db, instrumental_levels["mean_db"] - 8.0)
     requested_gain_db = target_mean_db - converted_levels["mean_db"]
-    # Do not amplify by an unlimited amount: that would also raise conversion noise.
-    return round(max(-18.0, min(12.0, requested_gain_db)), 1)
+    # RVC already restores the source RMS envelope; keep post-gain deliberately mild.
+    return round(max(-6.0, min(6.0, requested_gain_db)), 1)
 
 
 def safe_stem(filename: str) -> str:
@@ -312,7 +318,14 @@ def rvc_model_ready() -> bool:
 
 
 def rvc_runtime_ready() -> bool:
-    return (RVC_DIR / "infer" / "cli.py").is_file() and RVC_PYTHON.is_file()
+    required = (
+        RVC_DIR / "infer" / "module" / "models.py",
+        RVC_DIR / "infer" / "vc" / "pipeline.py",
+        RVC_DIR / "infer" / "hubert.py",
+        RVC_DIR / "tools" / "pymss" / "cli.py",
+        ROOT / "scripts" / "infer_mutsumi_rvc.py",
+    )
+    return RVC_PYTHON.is_file() and all(path.is_file() for path in required)
 
 
 def profile_engine() -> str | None:
@@ -540,6 +553,7 @@ async def create_conversion(
     file: UploadFile = File(...),
     profile_id: str = Form(PROFILE_ID),
     source_is_vocal: bool = Form(False),
+    output_vocal_only: bool = Form(True),
     pitch_shift: int = Form(0),
     diffusion_steps: int = Form(40),
     output_format: str = Form("mp3"),
@@ -611,6 +625,7 @@ async def create_conversion(
             "message": "任务已排队，等待 GPU。",
             "filename": display_name,
             "source_type": "video" if is_video_upload else "audio",
+            "output_mode": "vocal_only" if output_vocal_only else "vocal_plus_instrumental",
             "duration_seconds": round(duration, 2),
             "created_at": now_iso(),
             "updated_at": now_iso(),
@@ -625,6 +640,7 @@ async def create_conversion(
         destination_dir,
         engine,
         source_is_vocal,
+        output_vocal_only,
         pitch_shift,
         diffusion_steps,
         output_format,
@@ -640,6 +656,7 @@ def process_job(
     destination_dir: Path,
     engine: str,
     source_is_vocal: bool,
+    output_vocal_only: bool,
     pitch_shift: int,
     diffusion_steps: int,
     output_format: str,
