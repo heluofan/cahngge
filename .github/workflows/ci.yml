@@ -18,11 +18,17 @@ jobs:
         with:
           node-version: "22"
       - name: Check Python syntax
-        run: python -m compileall -q backend scripts
+        run: |
+          python -m compileall -q backend scripts
+          python -m py_compile local_app.py
+      - name: Install local controller dependencies
+        run: python -m pip install -r requirements-local.txt
+      - name: Import local controller
+        run: python -c "import local_app; assert local_app.app"
       - name: Check browser JavaScript
         run: node --check frontend/app.js
       - name: Check installer syntax
-        run: bash -n scripts/install.sh scripts/install_rvc.sh scripts/start_server.sh scripts/bootstrap_deployer.sh
+        run: bash -n scripts/install.sh scripts/install_rvc.sh scripts/start_server.sh scripts/bootstrap_deployer.sh scripts/run_local_unix.sh
       - name: Check required files
         run: |
           test -f frontend/index.html
@@ -36,5 +42,7 @@ jobs:
           test -f scripts/deployer_agent.py
           test -f scripts/bootstrap_deployer.sh
           test -f .env.example
-          test -f deploy/Caddyfile.example
-          test -f .github/workflows/pages.yml
+          test -f requirements-local.txt
+          test -f local_app.py
+          test -f scripts/run_local_windows.bat
+          test -f scripts/run_local_unix.sh

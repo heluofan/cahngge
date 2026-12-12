@@ -17,14 +17,14 @@ let pollTimer = null;
 let profileReady = false;
 let profileEngine = null;
 let serverBaseUrl = (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/+$/, "");
-let serverToken = localStorage.getItem(SERVER_TOKEN_KEY) || sessionStorage.getItem(SERVER_TOKEN_SESSION_KEY) || "";
+let serverToken = sessionStorage.getItem(SERVER_TOKEN_SESSION_KEY) || "";
 let serverConnected = false;
 let lastTestPassed = false;
 let testedUrl = "";
 let testedToken = "";
 let remoteCurrentPath = ".";
 let selectedOutputPath = localStorage.getItem(OUTPUT_DIR_KEY) || "outputs";
-let deployAgentToken = localStorage.getItem(DEPLOY_TOKEN_KEY) || sessionStorage.getItem(DEPLOY_TOKEN_SESSION_KEY) || "";
+let deployAgentToken = sessionStorage.getItem(DEPLOY_TOKEN_SESSION_KEY) || "";
 let deployAgentConnected = false;
 let deployRoot = "/data/heluofan";
 let deployCurrentPath = "/data/heluofan";
@@ -73,11 +73,15 @@ function updateServerConnectionUi(connected, label) {
 }
 function openServerSettings() {
   $("serverSettingsModal").classList.remove("hidden");
-  $("serverUrlInput").value = serverBaseUrl;
+  $("serverUrlInput").value = window.location.origin;
   $("serverTokenInput").value = serverToken;
   $("deployAgentTokenInput").value = deployAgentToken;
-  $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
-  $("rememberDeployAgentToken").checked = Boolean(localStorage.getItem(DEPLOY_TOKEN_KEY));
+  $("sshHostInput").value = localStorage.getItem("cahngge.ssh.host") || $("sshHostInput").value;
+  $("sshPortInput").value = localStorage.getItem("cahngge.ssh.port") || $("sshPortInput").value;
+  $("sshUsernameInput").value = localStorage.getItem("cahngge.ssh.username") || $("sshUsernameInput").value;
+  $("sshDeployRootInput").value = localStorage.getItem("cahngge.ssh.root") || $("sshDeployRootInput").value;
+  $("rememberServerToken").checked = false;
+  $("rememberDeployAgentToken").checked = false;
   $("remoteFolderSection").classList.toggle("hidden", !serverConnected);
   $("deployPanel").classList.toggle("hidden", !deployAgentConnected);
 }
@@ -106,7 +110,7 @@ async function testServerConnection() {
   $("testServerConnectionBtn").disabled = true;
   $("testServerConnectionBtn").textContent = "正在连接…";
   $("saveServerConnectionBtn").disabled = true;
-  setMessage($("serverConnectionMessage"), "正在检测 HTTPS、API 密钥和 GPU 状态…", false);
+  setMessage($("serverConnectionMessage"), "正在检测 SSH 隧道、API 密钥和 GPU 状态…", false);
   try {
     const response = await fetch(url + "/api/health", {
       headers: { Authorization: "Bearer " + token }
@@ -135,13 +139,8 @@ async function saveServerConnection() {
   serverBaseUrl = testedUrl;
   serverToken = testedToken;
   localStorage.setItem(SERVER_URL_KEY, serverBaseUrl);
-  if ($("rememberServerToken").checked) {
-    localStorage.setItem(SERVER_TOKEN_KEY, serverToken);
-    sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
-  } else {
-    localStorage.removeItem(SERVER_TOKEN_KEY);
-    sessionStorage.setItem(SERVER_TOKEN_SESSION_KEY, serverToken);
-  }
+  localStorage.removeItem(SERVER_TOKEN_KEY);
+  sessionStorage.setItem(SERVER_TOKEN_SESSION_KEY, serverToken);
   updateServerConnectionUi(true, "5090 服务器已连接");
   $("remoteFolderSection").classList.remove("hidden");
   try {
@@ -370,21 +369,30 @@ async function testDeployAgentConnection() {
     deployAgentToken = token;
     deployRoot = data.deploy_root || "/data/heluofan";
     deployCurrentPath = deployRoot;
-    if (!localStorage.getItem(DEPLOY_PATH_KEY)) deployTargetPath = deployRoot + "/cahngge";
+    if (data.last_target_dir) {
+      deployTargetPath = data.last_target_dir;
+    } else if (!localStorage.getItem(DEPLOY_PATH_KEY)) {
+      deployTargetPath = deployRoot + "/cahngge";
+    }
     $("serverUrlInput").value = serverBaseUrl;
     $("deployFolderCurrent").textContent = deployCurrentPath;
     populateDeployGpuOptions(data.gpu_devices || [], data.default_gpu_id === undefined ? 2 : data.default_gpu_id);
-    if ($("rememberDeployAgentToken").checked) {
-      localStorage.setItem(DEPLOY_TOKEN_KEY, deployAgentToken);
-      sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
-    } else {
-      localStorage.removeItem(DEPLOY_TOKEN_KEY);
-      sessionStorage.setItem(DEPLOY_TOKEN_SESSION_KEY, deployAgentToken);
-    }
+    localStorage.removeItem(DEPLOY_TOKEN_KEY);
+    sessionStorage.setItem(DEPLOY_TOKEN_SESSION_KEY, deployAgentToken);
     localStorage.setItem(SERVER_URL_KEY, serverBaseUrl);
-    setDeployAgentUi(true, "部署代理连接成功 · " + (data.gpu_devices || []).length + " 张 GPU · 默认 GPU " + data.default_gpu_id);
+    setDeployAgentUi(true, "SSH 隧道已建立 · " + (data.gpu_devices || []).length + " 张 GPU · 默认 GPU " + data.default_gpu_id);
     updateDeployTargetLabel();
     await browseDeployFolders(deployCurrentPath);
+    if (data.api_token) {
+      $("serverTokenInput").value = data.api_token;
+      lastTestPassed = false;
+      try {
+        await testServerConnection();
+        await saveServerConnection();
+      } catch (error) {
+        setMessage($("serverConnectionMessage"), "SSH 已连接，但翻唱 API 尚未就绪：" + (error.message || ""), true);
+      }
+    }
     return data;
   } finally {
     $("testDeployAgentBtn").disabled = false;
@@ -538,15 +546,15 @@ async function deployVoiceService() {
   }
 }
 function initializeDeploySettings() {
+  serverBaseUrl = window.location.origin;
   $("serverUrlInput").value = serverBaseUrl;
   $("deployAgentTokenInput").value = deployAgentToken;
-  $("rememberDeployAgentToken").checked = Boolean(localStorage.getItem(DEPLOY_TOKEN_KEY));
+  $("rememberDeployAgentToken").checked = false;
+  $("sshHostInput").value = localStorage.getItem("cahngge.ssh.host") || $("sshHostInput").value;
+  $("sshPortInput").value = localStorage.getItem("cahngge.ssh.port") || $("sshPortInput").value;
+  $("sshUsernameInput").value = localStorage.getItem("cahngge.ssh.username") || $("sshUsernameInput").value;
+  $("sshDeployRootInput").value = localStorage.getItem("cahngge.ssh.root") || $("sshDeployRootInput").value;
   updateDeployTargetLabel();
-  if (serverBaseUrl && deployAgentToken) {
-    testDeployAgentConnection().catch((error) => {
-      setDeployAgentUi(false, error.message || "部署代理未连接");
-    });
-  }
 }
 
 function setSelectedSource(file) {
@@ -610,15 +618,8 @@ $("deployGpuSelect").addEventListener("change", () => {
 });
 $("acceptModelTerms").addEventListener("change", updateDeployButton);
 $("deployServiceBtn").addEventListener("click", deployVoiceService);
-$("copyBootstrapCommandBtn").addEventListener("click", async () => {
-  const command = $("bootstrapCommand").textContent.trim();
-  try {
-    await navigator.clipboard.writeText(command);
-    setMessage($("deployAgentMessage"), "首次启动命令已复制。", false);
-  } catch {
-    setMessage($("deployAgentMessage"), "浏览器不允许自动复制，请手动复制命令。", true);
-  }
-});
+$("connectSshBtn").addEventListener("click", connectSshServer);
+$("disconnectSshBtn").addEventListener("click", disconnectSshServer);
 
 $("openServerSettings").addEventListener("click", openServerSettings);
 $("chooseOutputFolderBtn").addEventListener("click", () => {
@@ -811,25 +812,113 @@ $("convertBtn").addEventListener("click", async () => {
   }
 });
 
-function initializeServerSettings() {
-  initializeDeploySettings();
-  $("serverUrlInput").value = serverBaseUrl;
-  $("serverTokenInput").value = serverToken;
-  $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
-  updateOutputFolderLabel();
-  if (serverBaseUrl && serverToken) {
-    updateServerConnectionUi(false, "正在连接 5090 服务器…");
+async function connectSshServer() {
+  const button = $("connectSshBtn");
+  const payload = {
+    host: $("sshHostInput").value.trim(),
+    port: Number($("sshPortInput").value || 22),
+    username: $("sshUsernameInput").value.trim(),
+    password: $("sshPasswordInput").value,
+    key_path: $("sshKeyPathInput").value.trim(),
+    deploy_root: $("sshDeployRootInput").value.trim()
+  };
+  if (!payload.host || !payload.username) {
+    setMessage($("sshConnectionMessage"), "请填写服务器地址和 SSH 用户名。", true);
+    return;
+  }
+  button.disabled = true;
+  button.textContent = "正在 SSH 登录并准备服务器…";
+  setMessage($("sshConnectionMessage"), "正在建立 SSH 连接、上传受限部署程序并创建本机隧道。首次准备可能需要几十秒。", false);
+  try {
+    const response = await fetch("/local/ssh/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) {
+      throw new Error(data.detail || ("本机 SSH 控制程序返回 HTTP " + response.status));
+    }
+    serverBaseUrl = window.location.origin;
+    deployAgentToken = data.deploy_token;
     $("serverUrlInput").value = serverBaseUrl;
-    $("serverTokenInput").value = serverToken;
-    testServerConnection()
-      .then(() => saveServerConnection())
-      .catch((error) => {
-        updateServerConnectionUi(false, "服务器未连接");
-        setHealth(false, error.message || "无法连接服务器");
-      });
-  } else {
-    updateServerConnectionUi(false, "连接 5090 服务器");
-    setHealth(false, "请先连接 5090 服务器");
+    $("deployAgentTokenInput").value = deployAgentToken;
+    $("sshPasswordInput").value = "";
+    localStorage.setItem("cahngge.ssh.host", payload.host);
+    localStorage.setItem("cahngge.ssh.port", String(payload.port));
+    localStorage.setItem("cahngge.ssh.username", payload.username);
+    localStorage.setItem("cahngge.ssh.root", payload.deploy_root);
+    if (data.last_target_dir) {
+      deployTargetPath = data.last_target_dir;
+    } else if (!localStorage.getItem(DEPLOY_PATH_KEY)) {
+      deployTargetPath = payload.deploy_root.replace(/\/+$/, "") + "/cahngge";
+    }
+    await testDeployAgentConnection();
+    $("disconnectSshBtn").disabled = false;
+    setMessage(
+      $("sshConnectionMessage"),
+      "SSH 已连接：" + payload.username + "@" + payload.host + ":" + payload.port
+        + " · " + (data.gpu_devices || []).length + " 张 GPU · 默认 GPU " + data.default_gpu_id,
+      false
+    );
+  } catch (error) {
+    setMessage($("sshConnectionMessage"), error.message || "SSH 连接失败。", true);
+    setDeployAgentUi(false, error.message || "SSH 连接失败。");
+  } finally {
+    button.disabled = false;
+    button.textContent = "SSH 连接并准备部署";
+  }
+}
+async function disconnectSshServer() {
+  const button = $("disconnectSshBtn");
+  button.disabled = true;
+  try {
+    await fetch("/local/ssh/disconnect", { method: "POST" });
+  } catch {}
+  serverConnected = false;
+  profileReady = false;
+  profileEngine = null;
+  serverToken = "";
+  deployAgentToken = "";
+  sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
+  sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
+  updateServerConnectionUi(false, "SSH 已断开");
+  setDeployAgentUi(false, "SSH 隧道已断开。服务器上的翻唱服务仍会继续运行。");
+  setHealth(false, "请重新连接 SSH 服务器");
+  $("remoteFolderSection").classList.add("hidden");
+  $("disconnectSshBtn").disabled = true;
+  updateConvertButton();
+}
+async function initializeServerSettings() {
+  initializeDeploySettings();
+  updateOutputFolderLabel();
+  updateServerConnectionUi(false, "连接 GPU 服务器");
+  setHealth(false, "请先通过 SSH 连接 GPU 服务器");
+  try {
+    const response = await fetch("/local/status");
+    const status = await response.json();
+    if (!status.connected) {
+      serverToken = "";
+      deployAgentToken = "";
+      sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
+      sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
+      setDeployAgentUi(false, "等待 SSH 连接");
+      return;
+    }
+    serverBaseUrl = window.location.origin;
+    deployAgentToken = status.deploy_token || "";
+    $("serverUrlInput").value = serverBaseUrl;
+    $("deployAgentTokenInput").value = deployAgentToken;
+    $("sshHostInput").value = status.host || $("sshHostInput").value;
+    $("sshPortInput").value = status.port || $("sshPortInput").value;
+    $("sshUsernameInput").value = status.username || $("sshUsernameInput").value;
+    $("sshDeployRootInput").value = status.deploy_root || $("sshDeployRootInput").value;
+    if (status.last_target_dir) deployTargetPath = status.last_target_dir;
+    await testDeployAgentConnection();
+    $("disconnectSshBtn").disabled = false;
+    setMessage($("sshConnectionMessage"), "已恢复本机 SSH 隧道：" + status.username + "@" + status.host + ":" + status.port, false);
+  } catch (error) {
+    setDeployAgentUi(false, error.message || "本机 SSH 会话不可用，请重新连接。");
   }
 }
 initializeServerSettings();

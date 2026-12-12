@@ -206,28 +206,56 @@
         <div>
           <span class="section-kicker">REMOTE GPU CONNECTION</span>
           <h2 id="serverSettingsTitle">连接你的 5090 服务器</h2>
-          <p>填写服务器 HTTPS 地址和 API 密钥。连接后可浏览工作区文件夹。</p>
+          <p>网页和控制程序运行在你的 Windows 本机，通过 SSH 隧道让 GPU 服务器执行部署与翻唱。</p>
         </div>
         <button id="closeServerSettings" class="modal-close" type="button" aria-label="关闭">×</button>
       </header>
 
-      <div class="server-form">
-        <label class="server-field">
-          <span>服务器 HTTPS 地址</span>
-          <input id="serverUrlInput" type="url" placeholder="https://gpu.example.com" autocomplete="url">
-          <small>部署代理与翻唱 API 共用这个域名；HTTPS 反向代理需将 /deploy 转发到 8099、其余请求转发到 8088。</small>
-        </label>
-        <label class="server-field">
-          <span>部署代理密钥</span>
-          <input id="deployAgentTokenInput" type="password" placeholder="粘贴服务器首次启动部署代理时生成的密钥" autocomplete="off">
-          <small>这是部署权限密钥，与翻唱 API 密钥分开。建议仅保留在当前浏览器会话。</small>
-        </label>
-        <label class="check-row remember-token-row">
+      <div class="server-form ssh-connection-form">
+        <p class="ssh-local-note">本地模式：不需要 GitHub Pages、公网 HTTPS 或手动启动远程代理。SSH 连接建立后，部署、文件夹浏览、上传和推理请求都会经加密隧道转发到服务器。</p>
+        <div class="ssh-fields-grid">
+          <label class="server-field">
+            <span>服务器 IP / 域名</span>
+            <input id="sshHostInput" type="text" value="112.27.96.69" placeholder="112.27.96.69" autocomplete="off">
+          </label>
+          <label class="server-field">
+            <span>SSH 端口</span>
+            <input id="sshPortInput" type="number" min="1" max="65535" value="11079">
+          </label>
+          <label class="server-field">
+            <span>SSH 用户名</span>
+            <input id="sshUsernameInput" type="text" value="heluofan" autocomplete="username">
+          </label>
+          <label class="server-field">
+            <span>SSH 密码（可选）</span>
+            <input id="sshPasswordInput" type="password" placeholder="留空则尝试本机 SSH 密钥 / ssh-agent" autocomplete="off">
+          </label>
+          <label class="server-field ssh-field-wide">
+            <span>SSH 私钥文件路径（可选）</span>
+            <input id="sshKeyPathInput" type="text" placeholder="例如 C:\Users\你的用户名\.ssh\id_ed25519">
+          </label>
+          <label class="server-field ssh-field-wide">
+            <span>服务器部署根目录</span>
+            <input id="sshDeployRootInput" type="text" value="/data/heluofan">
+            <small>默认 /data/heluofan。项目文件夹只能在这个目录及其子目录中选择。</small>
+          </label>
+        </div>
+        <div class="server-action-row ssh-action-row">
+          <button id="connectSshBtn" class="button button-primary" type="button">SSH 连接并准备部署</button>
+          <button id="disconnectSshBtn" class="button button-secondary" type="button" disabled>断开 SSH</button>
+        </div>
+        <div id="sshConnectionMessage" class="inline-message" aria-live="polite">等待连接。首次使用请先在 PowerShell 执行一次 ssh 命令并核对服务器指纹。</div>
+        <div class="ssh-security-note">密码只在本机内存中用于本次 SSH 登录，不会写入配置文件。服务器上的 8088 / 8099 只监听 127.0.0.1，通过 SSH 隧道访问。</div>
+        <div class="hidden" aria-hidden="true">
+          <input id="serverUrlInput" type="url" value="http://127.0.0.1:8765">
+          <input id="deployAgentTokenInput" type="password">
+          <input id="serverTokenInput" type="password">
+          <input id="rememberServerToken" type="checkbox">
           <input id="rememberDeployAgentToken" type="checkbox">
-          <span>在这台私人电脑上记住部署密钥</span>
-        </label>
-        <div class="server-action-row">
-          <button id="testDeployAgentBtn" class="button button-secondary" type="button">连接部署代理</button>
+          <button id="testDeployAgentBtn" type="button">连接部署代理</button>
+          <button id="testServerConnectionBtn" type="button">测试翻唱服务</button>
+          <button id="saveServerConnectionBtn" type="button" disabled>保存并连接</button>
+          <div id="serverConnectionMessage"></div>
         </div>
         <div id="deployAgentMessage" class="inline-message" aria-live="polite"></div>
       </div>
@@ -291,24 +319,7 @@
         </div>
       </section>
 
-      <section class="manual-api-section">
-        <div class="folder-section-heading">
-          <div><b>已有翻唱服务？直接连接</b><small>如果服务已部署，可跳过一键部署，直接填写 API 密钥。</small></div>
-        </div>
-        <label class="server-field">
-          <span>翻唱服务 API 密钥</span>
-          <input id="serverTokenInput" type="password" placeholder="部署完成后会自动填写" autocomplete="off">
-        </label>
-        <label class="check-row remember-token-row">
-          <input id="rememberServerToken" type="checkbox">
-          <span>在这台私人电脑上记住翻唱 API 密钥</span>
-        </label>
-        <div class="server-action-row">
-          <button id="testServerConnectionBtn" class="button button-secondary" type="button">测试翻唱服务</button>
-          <button id="saveServerConnectionBtn" class="button button-primary" type="button" disabled>保存并连接</button>
-        </div>
-        <div id="serverConnectionMessage" class="inline-message" aria-live="polite"></div>
-      </section>
+
 
       <section id="remoteFolderSection" class="remote-folder-section hidden">
         <div class="folder-section-heading">
@@ -333,13 +344,12 @@
         </div>
       </section>
       <section class="bootstrap-note">
-        <b>首次使用：启动一次部署代理</b>
-        <p>在你选定的 RTX 5090 服务器上，通过该服务器原有的 SSH / 运维入口登录后，执行一次 bootstrap。不要在其他机器上运行。它只安装受限部署代理，不会安装翻唱模型；之后项目部署、GPU 选择和更新都可以在网页中完成。</p>
-        <code id="bootstrapCommand">curl -fsSL https://raw.githubusercontent.com/heluofan/cahngge/main/scripts/bootstrap_deployer.sh | bash</code>
-        <button id="copyBootstrapCommandBtn" class="text-button" type="button">复制首次启动命令</button>
-        <small>默认部署根目录为 /data/heluofan；如目标服务器使用其他目录，首次运行前设置 DEPLOY_AGENT_ROOT=/你的部署根目录。部署代理默认只监听本机 127.0.0.1:8099，不要直接暴露到公网。</small>
+        <b>本地运行 / 远程执行</b>
+        <p>在 Windows 本机运行 scripts/run_local_windows.bat。网页打开后填写 SSH 信息；程序会通过 SSH 上传受限部署代理并启动本机端口转发。服务器不需要开放新的公网端口，也不需要配置 Caddy 或 Nginx。</p>
+        <code>ssh -p 11079 heluofan@112.27.96.69</code>
+        <small>首次 SSH 连接需要在 PowerShell 中核对并接受服务器指纹。之后回到本地网页连接即可。断开本地控制台会关闭 SSH 隧道，不会停止服务器上的翻唱 API。</small>
       </section>
-      <p class="modal-security-note"><span>♢</span> 安全提示：部署代理只允许部署固定 GitHub 项目，并限制在 /data/heluofan 目录内；不会提供任意远程终端或系统目录访问。</p>
+      <p class="modal-security-note"><span>♢</span> 安全提示：本机控制台只监听 127.0.0.1；服务器部署代理和翻唱 API 只监听服务器本机回环地址。不要把 SSH 密码、部署密钥或 API 密钥提交到 GitHub。</p>
     </section>
   </div>
 

@@ -21,7 +21,16 @@ PYTHON_BIN="$(command -v python3)"
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 
-curl -fsSL "$RAW_BASE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"
+if [[ -n "${DEPLOY_AGENT_SOURCE:-}" ]]; then
+  if [[ ! -f "$DEPLOY_AGENT_SOURCE" ]]; then
+    echo "DEPLOY_AGENT_SOURCE does not exist: $DEPLOY_AGENT_SOURCE" >&2
+    exit 1
+  fi
+  install -m 600 "$DEPLOY_AGENT_SOURCE" "$INSTALL_DIR/deployer_agent.py"
+else
+  curl -fsSL "$RAW_BASE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"
+  chmod 600 "$INSTALL_DIR/deployer_agent.py"
+fi
 "$PYTHON_BIN" -m py_compile "$INSTALL_DIR/deployer_agent.py"
 
 TOKEN_FILE="$CONFIG_DIR/token"
@@ -82,6 +91,7 @@ fi
 if [[ "$LINGER_ENABLED" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
   if systemctl --user daemon-reload >/dev/null 2>&1 &&
      systemctl --user enable --now cahngge-deployer.service >/dev/null 2>&1 &&
+     systemctl --user restart cahngge-deployer.service >/dev/null 2>&1 &&
      systemctl --user is-active --quiet cahngge-deployer.service; then
     STARTED=1
     echo "Deployment agent installed as a persistent systemd user service."

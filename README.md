@@ -1,173 +1,204 @@
 # Anime Voice Cover Studio
 
-A browser-based singing voice conversion workspace. The web control panel can be hosted on GitHub Pages, while a protected API on your RTX 5090 server performs Demucs separation, RVC/Seed-VC conversion, and mixdown. Enter the server URL and API token once, then upload songs and choose a server output folder from the browser.
+一个本机控制、远程 GPU 执行的动漫角色翻唱工作台。
 
-> This project does not commit character-specific voice weights or reference recordings. The 若叶睦 profile becomes ready when the optional community RVC model is installed; otherwise, configure a permitted Seed-VC reference recording. The community RVC model has unclear authorization and must be reviewed before use.
+**使用方式：**在自己的 Windows 电脑运行网页控制台，通过 SSH 连接 GPU 服务器；歌曲上传、Demucs 分离、RVC / Seed-VC 音色转换和混音全部在服务器执行。本项目不使用 GitHub Pages，不要求公网 HTTPS 反向代理，也不需要把 8088 / 8099 暴露到公网。
 
-## Pipeline
+## 架构
 
-1. **Character profile:** install the dedicated 若叶睦 RVC model (preferred), or upload a 3–25 second clean reference recording once to use the Seed-VC fallback.
-2. **Source upload:** upload a song. It may be a full mix or an already-isolated vocal.
-3. **Separation:** Demucs separates vocals and accompaniment for full-mix input.
-4. **Singing voice conversion:** when the dedicated 若叶睦 RVC v2 model and its runtime are installed, the app uses that model directly. Otherwise, it can use Seed-VC's 44.1 kHz F0-conditioned zero-shot singing model with a saved reference profile.
-5. **Mixdown:** the converted vocal is mixed with the original accompaniment. Download WAV or MP3.
-
-## Voice engines
-
-### Preferred: 若叶睦 RVC v2 40k
-
-A community model card exists specifically for Wakaba Mutsumi. It provides an RVC v2 40 kHz checkpoint and its matching FAISS index:
-
-- Model card: https://huggingface.co/TogetsuDo/mutsumi-rvc
-- Files: mutsumi.pth and added_IVF345_Flat_nprobe_1_mutsumi_v2.index
-- Runtime: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
-
-Important: this is an unofficial community-trained artifact. Its Hugging Face metadata says license=other, gives no standard license terms, and explicitly says it is not authorized or endorsed by the character, performer, franchise, work, or related group. The downloader therefore requires an explicit acknowledgement flag. Review the model card and independently confirm that your intended use is lawful before downloading. The model is not copied into this GitHub repository.
-
-### Fallback: Seed-VC zero-shot SVC
-
-Seed-VC publishes a dedicated 44.1 kHz singing-voice-conversion model. It supports F0 conditioning, pitch shift, diffusion steps, and a reference recording. The project documents 30–50 diffusion steps as a useful quality range for singing conversion.
-
-- Seed-VC: https://github.com/Plachtaa/seed-vc (GPL-3.0; upstream repository archived)
-- Seed-VC model: https://huggingface.co/Plachta/Seed-VC
-- Demucs: https://github.com/facebookresearch/demucs (MIT)
-
-## Requirements
-
-- Ubuntu 22.04/24.04 recommended
-- NVIDIA GPU; RTX 50-series setup uses CUDA 12.8 PyTorch wheels
-- Python 3.10 for the main app; Python 3.12 for the optional RVC runtime
-- FFmpeg
-- Git
-- Internet access for first-time source/model downloads
-- Suggested: 12 GB+ VRAM for comfortable inference; long-song separation/conversion takes longer
-
-## One-click deployment from the browser
-
-The browser cannot open an SSH connection directly. Install the small deployment agent once on the target GPU host; after that, clone/update, dependency installation, model setup, GPU selection and API startup are triggered from the web UI.
-
-1. SSH to the GPU host as the normal account that owns `/data/heluofan`.
-2. Run the bootstrap command once:
-
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/heluofan/cahngge/main/scripts/bootstrap_deployer.sh | bash
-   ```
-
-3. The bootstrap installs a standard-library Python agent as a user service (or a background process if the user systemd manager is unavailable). It listens on `127.0.0.1:8099`, is restricted to `/data/heluofan`, and prints a private deployment token. Do not publish port 8099 directly.
-4. Configure an HTTPS reverse proxy. `deploy/Caddyfile.example` routes `/deploy/*` to the deployment agent on 8099 and all other paths to the app on 8088. Replace the example hostname with your actual GPU-server domain.
-5. Open the GitHub Pages control panel, enter the HTTPS base URL and deployment token, then click **连接部署代理**. The page reads physical GPU IDs and VRAM usage from `nvidia-smi`.
-6. Choose a project directory (default `/data/heluofan/cahngge`) and a GPU (default physical GPU 2), confirm the community model notice, and click **一键部署 / 更新翻唱服务**.
-7. The agent clones or fast-forward-updates this fixed GitHub repository, installs the app and RVC environments, downloads and verifies the selected voice model, writes the API token and physical GPU selection, starts the service, and returns the API token to the browser. The UI then connects to the app automatically.
-
-The deployment agent does not provide an arbitrary shell. It only deploys this repository, refuses to overwrite a non-empty unrelated directory or a dirty Git checkout, and will not stop an unrelated process occupying the app port. If the existing HTTPS ingress runs on another host, route it to the agent over a private network; only set `DEPLOY_AGENT_BIND=0.0.0.0` when the host firewall restricts access to trusted ingress nodes.
-
-## Install the GPU server manually (Ubuntu + NVIDIA)
-
-On the RTX 5090 server, clone the repository and install the inference environments:
-
-```bash
-git clone https://github.com/heluofan/cahngge.git
-cd cahngge
-bash scripts/install.sh
+```text
+Windows 本机
+  浏览器 http://127.0.0.1:8765
+          │
+  local_app.py（本机控制程序）
+          │
+          │ SSH 加密隧道
+          │ ssh -p 11079 heluofan@112.27.96.69
+          ▼
+Linux GPU 服务器
+  127.0.0.1:8099  受限部署代理
+  127.0.0.1:8088  翻唱 API
+          │
+          ▼
+  物理 GPU 2（默认，可在网页切换）
+  Demucs → RVC / Seed-VC → 混音 → 输出文件
 ```
 
-The installer creates `.venv`, clones the upstream Seed-VC source into `third_party/seed-vc`, and installs the main app, Demucs and generic inference dependencies. It does not download any character-specific voice data.
+- 本机控制台只监听 `127.0.0.1:8765`。
+- SSH 连接由本机 Python 控制程序建立，浏览器本身不直接操作 SSH。
+- 服务器部署代理只监听服务器本机 `127.0.0.1:8099`。
+- 翻唱 API 只监听服务器本机 `127.0.0.1:8088`。
+- 本机程序通过 SSH 本地端口转发访问上述服务；不需要 Caddy、Nginx、Ingress 或公网开放 8088 / 8099。
+- SSH 密码只在本机进程内存中用于当前连接，不写入配置文件；部署密钥和 API 密钥只保存在当前浏览器会话中。
 
-To use the dedicated 若叶睦 RVC model, install its isolated Python 3.12 / CUDA 12.8 runtime and then explicitly opt in to downloading the community checkpoint:
+## 一、Windows 本机启动
 
-```bash
-bash scripts/install_rvc.sh
-source .venv/bin/activate
-python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms
+### 环境要求
+
+- Windows 10 / 11
+- Python 3.10 或更新版本
+- Git（可选；本机下载 ZIP 也可以）
+- 可以访问 GPU 服务器的 SSH 网络
+
+下载或克隆本仓库到本机，然后双击：
+
+```text
+scripts/run_local_windows.bat
 ```
 
-The model download is optional. The model card declares license=other and does not provide a standard license; review its terms and confirm that your intended use is lawful before running the command. If you do not use that model, upload a reference recording in the web UI and the app will use Seed-VC instead.
+启动脚本会自动创建 `.venv-local`、安装本机控制程序依赖，并打开：
 
-Optional: pre-download the generic Seed-VC singing checkpoint, RMVPE, CAMPPlus, Whisper-small and BigVGAN assets (several GB total) before the first fallback job:
-
-```bash
-source .venv/bin/activate
-python scripts/download_models.py
+```text
+http://127.0.0.1:8765
 ```
 
-Start the protected API (the launcher loads the private `.env` file):
+本机只运行网页和 SSH 控制程序，不需要安装 CUDA、PyTorch、Demucs、RVC 或 Seed-VC。
+
+macOS / Linux 本机可运行：
 
 ```bash
-bash scripts/start_server.sh
+bash scripts/run_local_unix.sh
 ```
 
-The installer creates a random `API_TOKEN` in the ignored `.env` file (mode 600) and does not print it. Keep `.env` private and never commit it. The one-click deployment agent returns the API token to the browser after the service passes its health check. For a manual-only deployment, read the token locally from `.env` and enter it in the browser.
+## 二、连接 GPU 服务器
 
-### Expose the API through HTTPS
+网页已预填当前 SSH 连接信息：
 
-The browser control panel is hosted on GitHub Pages, so the GPU API must be reachable through HTTPS. Do not expose port 8088 directly to the public internet. Put Caddy, Nginx, or your existing Ingress in front of the API and proxy to `127.0.0.1:8088`.
+| 项目 | 默认值 |
+|---|---|
+| 服务器 | `112.27.96.69` |
+| SSH 端口 | `11079` |
+| SSH 用户 | `heluofan` |
+| 服务器部署根目录 | `/data/heluofan` |
+| 默认推理 GPU | 物理 GPU `2` |
 
-A complete Caddy example is provided at `deploy/Caddyfile.example`. Replace `gpu.example.com` with a domain whose DNS points to your GPU server. Caddy will manage TLS certificates automatically and route the deployment agent at `/deploy/*` separately from the app API.
+### 首次 SSH 主机指纹确认
 
-If the GPU worker runs behind Kubernetes Service/Ingress rather than a reverse proxy on the same host, set `BIND_HOST=0.0.0.0` in `.env`, keep the Service private to the cluster, and terminate HTTPS at your Ingress. Do not expose the worker port directly to the public internet.
+本机控制程序使用严格的 SSH 主机密钥校验，不会自动接受未知服务器。
 
-If you use a different front-end origin, add that origin to `CORS_ORIGINS` in `.env`, then restart the API.
+第一次连接前，在 Windows PowerShell 执行：
 
-### Publish the browser control panel
+```powershell
+ssh -p 11079 heluofan@112.27.96.69
+```
 
-1. Open the repository's **Settings → Pages**.
-2. Set **Build and deployment → Source** to **GitHub Actions** and save.
-3. Open **Actions → Deploy web control panel → Run workflow** for the first deployment. The repository integration cannot enable Pages automatically, so this one-time setting is required.
-4. After the first successful deployment, frontend changes pushed to `main` deploy automatically.
-5. Open `https://heluofan.github.io/cahngge/`.
+核对并接受服务器指纹，成功登录后输入 `exit` 退出。之后回到本机网页点击 **SSH 连接并准备部署**。
 
-The control panel is static; model inference and all uploaded audio processing remain on your 5090 server.
+### 身份验证
 
-## First-time setup in the browser
+支持以下方式：
 
-1. Complete the one-time deployment-agent bootstrap above and configure HTTPS routing.
-2. Open the GitHub Pages control panel, enter the HTTPS base URL and deployment-agent token, then click **连接部署代理**.
-3. Choose the project folder and physical GPU. GPU 2 is selected by default; the actual device list and VRAM usage come from `nvidia-smi`.
-4. Confirm the notice for the unofficial community model and click **一键部署 / 更新翻唱服务**. The browser shows installation logs and progress, then automatically connects to the app API.
-5. For later use, simply upload a song and click **若叶睦翻唱**. Choose the server output folder in the same settings window if needed.
+1. 本机 SSH Agent / 已配置的默认 SSH 私钥。
+2. 填写 SSH 私钥文件路径。
+3. 填写 SSH 密码（密码只用于本次登录，不会保存）。
 
-The folder browser is intentionally restricted to `WORKSPACE_ROOT` (default: `data/workspace`). It is not a general-purpose server file manager and cannot browse system directories or run shell commands.
+如果连接报主机指纹错误，不要关闭校验或强行接受；先核实服务器指纹是否发生变化。
 
-If using the Seed-VC fallback, a reference recording with one speaker, little background music, no clipping, and a natural vocal delivery works best. The reference is clipped to 25 seconds by the upstream inference pipeline.
+## 三、一键部署服务器翻唱服务
 
-## API
+SSH 连接成功后，网页会自动：
 
-- `GET /api/health` — authenticated runtime and GPU readiness
-- `GET /api/storage/browse?path=outputs` — browse folders under the server workspace
-- `POST /api/storage/mkdir` — create a folder inside the workspace
-- `GET /api/profiles` — available local voice profiles
-- `POST /api/profiles/wakaba-mutsumi` — upload/replace the reference audio
-- `POST /api/convert` — create a conversion job
-- `GET /api/jobs/{job_id}` — poll job status
-- `GET /api/jobs/{job_id}/download` — download completed audio
+1. 通过 SFTP 将本仓库中的受限部署代理和安装脚本上传到服务器用户目录。
+2. 在服务器部署根目录内安装部署代理，并生成独立随机密钥。
+3. 建立本机到服务器 `127.0.0.1:8099` 和 `127.0.0.1:8088` 的 SSH 隧道。
+4. 读取服务器 `nvidia-smi`，展示物理 GPU 型号、显存占用和利用率。
+5. 提供服务器文件夹浏览器，选择项目安装目录。
+6. 默认选择物理 GPU 2；也可以手动切换 GPU。
+7. 点击 **一键部署 / 更新翻唱服务**，由服务器执行 Git 克隆、环境安装、模型下载、服务启动和健康检查。
 
-## Configuration
+默认项目目录为：
 
-Environment variables:
+```text
+/data/heluofan/cahngge
+```
 
-- `SEEDVC_DIR`: Seed-VC checkout path (default: `third_party/seed-vc`)
-- `DATA_DIR`: local data directory (default: `data`)
-- `WORKSPACE_ROOT`: server-side folder browser root (default: `data/workspace`)
-- `API_TOKEN`: required bearer token for every `/api/*` endpoint; generated by `scripts/install.sh`
-- `CORS_ORIGINS`: comma-separated allowed browser origins (default includes `https://heluofan.github.io`)
-- `MAX_UPLOAD_MB`: maximum upload size (default: 250)
-- `MAX_AUDIO_MINUTES`: maximum source duration (default: 15)
-- `DEMUCS_MODEL`: source-separation model (default: `htdemucs`)
-- `RVC_DIR`: RVC source checkout (default: `third_party/rvc`)
-- `RVC_PYTHON`: isolated RVC Python executable (default: `.venv-rvc/bin/python`)
-- `MUTSUMI_RVC_MODEL` / `MUTSUMI_RVC_INDEX`: override local character model paths
-- `GPU_ID`: physical GPU index selected for this service (default: `2`; the app sees it as `cuda:0`)
-- `CUDA_VISIBLE_DEVICES`: set automatically by `scripts/start_server.sh` from `GPU_ID`
+部署过程在 GPU 服务器执行。服务器需要能够访问 GitHub、PyTorch 下载源和 Hugging Face（必要时可在服务器侧设置镜像）。首次安装会下载较大的依赖和模型，耗时取决于服务器网络和磁盘速度。
 
-## Notes
+部署程序不会覆盖非空的无关目录，也不会停止占用目标服务端口的其他进程。部署目录必须位于你填写的部署根目录之内，并且 SSH 用户拥有写入权限。
 
-- The GitHub Pages control panel is only a browser UI; model inference runs on the remote server GPU, not in the browser.
-- All API endpoints require the bearer token generated during installation. Keep the token private and use HTTPS.
-- The deployment folder browser only exposes directories inside `/data/heluofan`; the output folder browser only exposes directories inside `WORKSPACE_ROOT`.
-- The deployment agent listens on localhost by default and must be reached through an HTTPS reverse proxy; never expose port 8099 directly to the public internet.
-- Full-mix mode uses Demucs first. Isolated-vocal mode skips separation and exports the converted vocal only.
-- When installed, the 若叶睦 RVC v2 community model is selected automatically. Its source is unofficial and its license metadata is unclear; do not assume official authorization.
-- Seed-VC is a fallback: the generic model is not a 若叶睦-specific model. Similarity depends on the quality and permitted use of the reference recording.
-- Long songs are chunked by the upstream Seed-VC inference implementation. GPU memory and runtime depend on the audio length, diffusion steps, and source-separation model.
-- Do not use this project to impersonate real people, mislead listeners about who performed a recording, or distribute copyrighted songs/recordings without the necessary rights.
-- Uploads and outputs are stored on the host. Set up retention/cleanup and authentication before allowing multiple or public users.
+## 四、翻唱使用
+
+部署成功后，网页会自动连接服务器翻唱 API。之后日常使用只需要：
+
+1. 上传歌曲。
+2. 选择完整歌曲或纯人声模式。
+3. 点击 **若叶睦翻唱**。
+4. 等待服务器 GPU 完成分离、音色转换和混音。
+5. 在网页试听并下载 WAV / MP3。
+
+角色参考音色和输出目录保存在 GPU 服务器上，不需要每次重复上传。可在服务器文件夹设置中选择输出目录。
+
+## 五、音色引擎和模型说明
+
+### 首选：若叶睦 RVC v2 40 kHz
+
+项目可选安装社区提供的若叶睦 RVC 模型：
+
+- 模型卡：https://huggingface.co/TogetsuDo/mutsumi-rvc
+- 上游运行时：https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
+
+该模型是非官方社区训练产物。模型卡标注 `license=other`，没有提供标准许可条款，并声明未获角色、演员、作品或相关团体授权或认可。部署界面要求用户先阅读说明并确认使用条件。请自行核实模型、角色声音、歌曲和录音的授权及适用法律，不要将模型的可下载性视为商业使用许可。
+
+### 备用：Seed-VC
+
+如果不安装专属 RVC 模型，可以在网页上传获得合法授权的参考音频，使用 Seed-VC 进行零样本音色转换。Seed-VC 通用模型并非若叶睦专属模型，实际相似度取决于参考音频和输入歌曲。
+
+- Seed-VC：https://github.com/Plachtaa/seed-vc
+- Seed-VC 模型：https://huggingface.co/Plachta/Seed-VC
+- Demucs：https://github.com/facebookresearch/demucs
+
+本项目不在 Git 仓库中打包角色专属权重或参考录音。
+
+## 六、服务器部署细节
+
+远程部署由 `scripts/deployer_agent.py` 执行。它只允许部署固定仓库 `heluofan/cahngge`，并限制项目路径在 `DEPLOY_AGENT_ROOT` 之内，不提供任意远程 Shell 接口。
+
+服务器环境由 `scripts/install.sh` 安装：
+
+- Ubuntu 22.04 / 24.04
+- Python 3.10–3.12
+- NVIDIA 驱动与 CUDA 兼容环境
+- PyTorch CUDA 12.8 wheels
+- FFmpeg、Demucs 和 Seed-VC 依赖
+- 独立 RVC Python 3.12 / CUDA 12.8 环境
+
+服务器部署代理默认使用 systemd user service；不可用时回退到受限用户后台进程。翻唱 API 在服务器上通过 systemd user service 或后台进程保持运行。关闭本机网页或断开 SSH 隧道不会停止服务器上的翻唱任务或 API。
+
+## 七、常见问题
+
+### 1. SSH 提示主机指纹未知
+
+先在 PowerShell 执行：
+
+```powershell
+ssh -p 11079 heluofan@112.27.96.69
+```
+
+核对指纹并接受后退出，再从本机网页连接。
+
+### 2. SSH 身份验证失败
+
+确认用户名、端口、密码或私钥路径正确；如果使用 SSH Agent，确认密钥已加载。可先在 PowerShell 中用同一条 SSH 命令验证。
+
+### 3. 部署根目录不可写
+
+确认 `/data/heluofan` 存在，并且 SSH 用户 `heluofan` 有写入权限。不要用 root 运行本机控制台，也不需要把部署代理开放到公网。
+
+### 4. 本机 8765 端口被占用
+
+关闭占用该端口的程序，或修改 `local_app.py` 中的 `LOCAL_PORT`，同时保持浏览器访问地址一致。
+
+### 5. 服务器部署代理连接失败
+
+确认 SSH 会话仍然在线、服务器允许 SSH TCP 转发，并检查服务器用户服务状态。重新点击 SSH 连接会重新准备部署代理并建立隧道。
+
+### 6. 翻唱 API 无法连接
+
+检查服务器 GPU、FFmpeg、安装日志和 `/data/heluofan/cahngge/data/logs/api.log`。本机断开 SSH 只会中断网页访问，不会终止服务器服务。
+
+## 安全边界
+
+- 不要将 SSH 密码、SSH 私钥、部署代理密钥、API_TOKEN 或 `.env` 上传到 GitHub。
+- 不要把服务器的 8088 / 8099 端口映射到公网。
+- 本机控制台仅绑定回环地址，不应改成 `0.0.0.0` 对局域网或公网开放。
+- 只处理自己拥有或获得必要授权的歌曲、录音和音色模型；不要用于冒充真实人物或误导听众。

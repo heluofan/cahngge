@@ -14,3 +14,4 @@ separated/
 .DS_Store
 .idea/
 .vscode/
+.venv-local/

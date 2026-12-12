@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 REPOSITORY = "https://github.com/heluofan/cahngge.git"
 BRANCH = "main"
 DEPLOY_ROOT = Path(os.getenv("DEPLOY_AGENT_ROOT", "/data/heluofan")).expanduser().resolve()
@@ -264,7 +264,7 @@ def write_app_environment(target: Path, gpu_id: int) -> str:
         {
             "API_TOKEN": api_token,
             "WORKSPACE_ROOT": str(target / "data" / "workspace"),
-            "CORS_ORIGINS": "https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080",
+            "CORS_ORIGINS": "http://127.0.0.1:8765,http://localhost:8765",
             "BIND_HOST": "127.0.0.1",
             "PORT": str(APP_PORT),
             "GPU_ID": str(gpu_id),
@@ -650,15 +650,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         if parsed.path == "/health":
+            last_target_dir = ""
+            last_gpu_id = 2
+            api_token = ""
+            try:
+                if STATE_FILE.is_file():
+                    last_state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                    last_target = safe_deploy_path(str(last_state.get("target_dir", "")))
+                    last_target_dir = str(last_target)
+                    last_gpu_id = int(last_state.get("gpu_id", 2))
+                    api_token = read_env_file(last_target / ".env").get("API_TOKEN", "")
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                pass
             self.send_json(
                 200,
                 {
                     "ok": True,
                     "agent_version": AGENT_VERSION,
                     "deploy_root": str(DEPLOY_ROOT),
-                    "default_gpu_id": 2,
+                    "default_gpu_id": last_gpu_id,
                     "gpu_devices": get_gpu_devices(),
                     "app_port": APP_PORT,
+                    "api_token": api_token,
+                    "last_target_dir": last_target_dir,
+                    "last_gpu_id": last_gpu_id,
                 },
             )
             return

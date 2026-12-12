@@ -65,7 +65,7 @@ if ! grep -q '^WORKSPACE_ROOT=' .env; then
   printf 'WORKSPACE_ROOT=%s\n' "$ROOT/data/workspace" >> .env
 fi
 if ! grep -q '^CORS_ORIGINS=' .env; then
-  printf 'CORS_ORIGINS=https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080\n' >> .env
+  printf 'CORS_ORIGINS=http://127.0.0.1:8765,http://localhost:8765\n' >> .env
 fi
 chmod 600 .env
 echo "Private .env configuration is ready; existing values are preserved."
@@ -109,7 +109,7 @@ echo "A private API_TOKEN has been written to .env (mode 600)."
 echo "Do not print, commit, or share this file."
 echo "The one-click deployment agent returns the API token to the browser after health checks."
 echo
-echo "IMPORTANT: expose the API through HTTPS (reverse proxy); do not publish port 8088 directly."
+echo "IMPORTANT: keep the API bound to 127.0.0.1; the local Windows console accesses it through an SSH tunnel."
 echo
 echo "The generic Seed-VC SVC checkpoint and its encoder/vocoder assets are fetched"
 echo "from their upstream model repositories on the first conversion. No character"
