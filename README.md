@@ -9,17 +9,28 @@ A self-hosted singing voice conversion web app. Upload a song, convert its vocal
 1. **Reference profile (one-time):** upload 3–25 seconds of clean reference voice for a character you are authorized to use.
 2. **Source upload:** upload a song. It may be a full mix or an already-isolated vocal.
 3. **Separation:** Demucs separates vocals and accompaniment for full-mix input.
-4. **Singing voice conversion:** Seed-VC's 44.1 kHz F0-conditioned singing model converts the vocal using the saved reference profile.
+4. **Singing voice conversion:** when the dedicated 若叶睦 RVC v2 model and its runtime are installed, the app uses that model directly. Otherwise, it can use Seed-VC's 44.1 kHz F0-conditioned zero-shot singing model with a saved reference profile.
 5. **Mixdown:** the converted vocal is mixed with the original accompaniment. Download WAV or MP3.
 
-## Why Seed-VC
+## Voice engines
 
-Seed-VC publishes a dedicated 44.1 kHz singing-voice-conversion model and exposes CLI inference with F0 conditioning, pitch shift, diffusion steps, and a reference recording. The project documents 30–50 diffusion steps as a useful quality range for singing conversion. Demucs provides the `--two-stems=vocals` workflow for separating a song into vocals and accompaniment.
+### Preferred: 若叶睦 RVC v2 40k
+
+A community model card exists specifically for Wakaba Mutsumi. It provides an RVC v2 40 kHz checkpoint and its matching FAISS index:
+
+- Model card: https://huggingface.co/TogetsuDo/mutsumi-rvc
+- Files: mutsumi.pth and added_IVF345_Flat_nprobe_1_mutsumi_v2.index
+- Runtime: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
+
+Important: this is an unofficial community-trained artifact. Its Hugging Face metadata says license=other, gives no standard license terms, and explicitly says it is not authorized or endorsed by the character, performer, franchise, work, or related group. The downloader therefore requires an explicit acknowledgement flag. Review the model card and independently confirm that your intended use is lawful before downloading. The model is not copied into this GitHub repository.
+
+### Fallback: Seed-VC zero-shot SVC
+
+Seed-VC publishes a dedicated 44.1 kHz singing-voice-conversion model. It supports F0 conditioning, pitch shift, diffusion steps, and a reference recording. The project documents 30–50 diffusion steps as a useful quality range for singing conversion.
 
 - Seed-VC: https://github.com/Plachtaa/seed-vc (GPL-3.0; upstream repository archived)
 - Seed-VC model: https://huggingface.co/Plachta/Seed-VC
 - Demucs: https://github.com/facebookresearch/demucs (MIT)
-- RVC alternative: https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
 
 ## Requirements
 
@@ -39,9 +50,19 @@ cd cahngge
 bash scripts/install.sh
 ```
 
-The installer creates `.venv`, clones the upstream Seed-VC source into `third_party/seed-vc`, installs the GPU runtime and app dependencies, and downloads no character-specific voice data. The first conversion downloads the generic Seed-VC singing checkpoint and its required encoder/vocoder assets from their configured model repositories. This avoids committing multi-gigabyte weights into Git.
+The installer creates `.venv`, clones the upstream Seed-VC source into `third_party/seed-vc`, and installs the main app, Demucs and generic inference dependencies. It does not download any character-specific voice data.
 
-Optional: pre-download the generic singing checkpoint, RMVPE, CAMPPlus, Whisper-small and BigVGAN assets (several GB total) before the first job:
+To use the dedicated 若叶睦 RVC model, install its isolated Python 3.12 / CUDA 12.8 runtime and then explicitly opt in to downloading the community checkpoint:
+
+```bash
+bash scripts/install_rvc.sh
+source .venv/bin/activate
+python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms
+```
+
+The model download is optional. The model card declares license=other and does not provide a standard license; review its terms and confirm that your intended use is lawful before running the command. If you do not use that model, upload a reference recording in the web UI and the app will use Seed-VC instead.
+
+Optional: pre-download the generic Seed-VC singing checkpoint, RMVPE, CAMPPlus, Whisper-small and BigVGAN assets (several GB total) before the first fallback job:
 
 ```bash
 source .venv/bin/activate
@@ -61,13 +82,12 @@ For a production deployment, put the service behind an authenticated HTTPS rever
 
 ## First-time setup in the web UI
 
-1. Open **角色音色管理**.
-2. Select **若叶睦** and upload a clean 3–25 second reference recording.
-3. Save the profile. The reference is stored locally under `data/profiles/wakaba-mutsumi/`.
-4. Upload a source song and choose whether it is a full mix or isolated vocals.
-5. Start conversion and download the result when the job completes.
+1. If the RVC runtime and both 若叶睦 model files are installed, the character profile is ready automatically; no reference upload is needed.
+2. Otherwise, open **角色音色管理** and upload a clean 3–25 second reference recording for the Seed-VC fallback. Save it once.
+3. Upload a source song and choose whether it is a full mix or isolated vocals.
+4. Start conversion and download the result when the job completes.
 
-A reference recording with one speaker, little background music, no clipping, and a natural vocal delivery works best. The reference is clipped to 25 seconds by the upstream inference pipeline.
+A Seed-VC reference recording with one speaker, little background music, no clipping, and a natural vocal delivery works best. The reference is clipped to 25 seconds by the upstream inference pipeline.
 
 ## API
 
@@ -87,13 +107,17 @@ Environment variables:
 - `MAX_UPLOAD_MB`: maximum upload size (default: 250)
 - `MAX_AUDIO_MINUTES`: maximum source duration (default: 15)
 - `DEMUCS_MODEL`: source-separation model (default: `htdemucs`)
+- `RVC_DIR`: RVC source checkout (default: `third_party/rvc`)
+- `RVC_PYTHON`: isolated RVC Python executable (default: `.venv-rvc/bin/python`)
+- `MUTSUMI_RVC_MODEL` / `MUTSUMI_RVC_INDEX`: override local character model paths
 - `CUDA_VISIBLE_DEVICES`: choose the GPU visible to this service (default: all visible GPUs; Seed-VC uses the first visible GPU)
 
 ## Notes
 
 - The app is a local web orchestration layer; model inference runs on the server GPU, not in the browser.
 - Full-mix mode uses Demucs first. Isolated-vocal mode skips separation and exports the converted vocal only.
-- Seed-VC is zero-shot: the generic model is not a 若叶睦-specific model. Similarity depends on the quality and permitted use of the reference recording.
+- When installed, the 若叶睦 RVC v2 community model is selected automatically. Its source is unofficial and its license metadata is unclear; do not assume official authorization.
+- Seed-VC is a fallback: the generic model is not a 若叶睦-specific model. Similarity depends on the quality and permitted use of the reference recording.
 - Long songs are chunked by the upstream Seed-VC inference implementation. GPU memory and runtime depend on the audio length, diffusion steps, and source-separation model.
 - Do not use this project to impersonate real people, mislead listeners about who performed a recording, or distribute copyrighted songs/recordings without the necessary rights.
 - Uploads and outputs are stored on the host. Set up retention/cleanup and authentication before allowing multiple or public users.
