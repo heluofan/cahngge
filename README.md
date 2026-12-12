@@ -85,6 +85,8 @@ The browser control panel is hosted on GitHub Pages, so the GPU API must be reac
 
 A Caddy example is provided at `deploy/Caddyfile.example`. Replace `gpu.example.com` with a domain whose DNS points to your GPU server. Caddy will manage TLS certificates automatically.
 
+If the GPU worker runs behind Kubernetes Service/Ingress rather than a reverse proxy on the same host, set `BIND_HOST=0.0.0.0` in `.env`, keep the Service private to the cluster, and terminate HTTPS at your Ingress. Do not expose the worker port directly to the public internet.
+
 If you use a different front-end origin, add that origin to `CORS_ORIGINS` in `.env`, then restart the API.
 
 ### Publish the browser control panel
