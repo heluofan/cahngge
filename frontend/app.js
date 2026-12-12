@@ -75,8 +75,11 @@ function openServerSettings() {
   $("serverSettingsModal").classList.remove("hidden");
   $("serverUrlInput").value = serverBaseUrl;
   $("serverTokenInput").value = serverToken;
+  $("deployAgentTokenInput").value = deployAgentToken;
   $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
+  $("rememberDeployAgentToken").checked = Boolean(localStorage.getItem(DEPLOY_TOKEN_KEY));
   $("remoteFolderSection").classList.toggle("hidden", !serverConnected);
+  $("deployPanel").classList.toggle("hidden", !deployAgentConnected);
 }
 function closeServerSettings() {
   $("serverSettingsModal").classList.add("hidden");
@@ -641,7 +644,10 @@ function invalidateTestedConnection() {
   updateServerConnectionUi(false, "连接信息已修改");
   setHealth(false, "请重新测试服务器连接");
 }
-$("serverUrlInput").addEventListener("input", invalidateTestedConnection);
+$("serverUrlInput").addEventListener("input", () => {
+  invalidateTestedConnection();
+  setDeployAgentUi(false, "服务器地址已修改，请重新连接部署代理。");
+});
 $("serverTokenInput").addEventListener("input", invalidateTestedConnection);
 $("refreshRemoteFoldersBtn").addEventListener("click", () => browseRemoteFolders(remoteCurrentPath).catch(showFolderError));
 $("remoteFolderUpBtn").addEventListener("click", async () => {
