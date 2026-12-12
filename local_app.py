@@ -302,6 +302,7 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
         transport = client.get_transport()
         if transport is None or not transport.is_active():
             raise RuntimeError("SSH 连接在部署代理启动后中断。")
+        transport.set_keepalive(30)
         deploy_forward = _make_forward(transport, DEPLOY_AGENT_PORT)
         api_forward = _make_forward(transport, APP_PORT)
 
