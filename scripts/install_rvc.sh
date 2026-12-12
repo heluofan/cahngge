@@ -78,11 +78,14 @@ PY
 RVC_SITE="$("$ROOT/.venv-rvc/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 printf '%s\n' "$RVC_DIR" > "$RVC_SITE/cahngge_rvc.pth"
 
-# HuBERT 与 rmvpe 权重不在仓库里，缺了会报 "Transformers HuBERT model not found"。
-if [[ ! -f "$RVC_DIR/assets/hubert_base/config.json" || ! -f "$RVC_DIR/assets/rmvpe/rmvpe.pt" ]]; then
-  echo "Downloading RVC runtime assets (HuBERT + rmvpe) via HuggingFace mirror..."
+# HuBERT 与 RMVPE 是推理必需资产；不允许下载失败后仍把部署标记为成功。
+if [[ ! -f "$RVC_DIR/assets/hubert_base/config.json" \
+   || ! -f "$RVC_DIR/assets/hubert_base/preprocessor_config.json" \
+   || ! -f "$RVC_DIR/assets/hubert_base/pytorch_model.bin" \
+   || ! -f "$RVC_DIR/assets/rmvpe/rmvpe.pt" ]]; then
+  echo "Downloading RVC runtime assets (HuBERT + RMVPE) via HuggingFace mirror..."
   mkdir -p "$RVC_DIR/assets/hubert_base" "$RVC_DIR/assets/rmvpe"
-  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" <<'PY' || echo "WARNING: asset download failed; RVC conversion will not work until HuBERT/rmvpe are present."
+  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" <<'PY'
 import os, sys
 from huggingface_hub import hf_hub_download, snapshot_download
 
@@ -95,6 +98,17 @@ snapshot_download(
 print("rmvpe:", hf_hub_download("lj1995/VoiceConversionWebUI", "rmvpe.pt", local_dir=os.path.join(root, "rmvpe")))
 PY
 fi
+
+for required in \
+  "$RVC_DIR/assets/hubert_base/config.json" \
+  "$RVC_DIR/assets/hubert_base/preprocessor_config.json" \
+  "$RVC_DIR/assets/hubert_base/pytorch_model.bin" \
+  "$RVC_DIR/assets/rmvpe/rmvpe.pt"; do
+  if [[ ! -s "$required" ]]; then
+    echo "Required RVC inference asset is missing or empty: $required" >&2
+    exit 1
+  fi
+done
 
 echo
 echo "RVC runtime installed."
