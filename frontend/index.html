@@ -99,21 +99,22 @@
         <section class="panel source-panel">
           <div class="panel-head">
             <div class="step-number">02</div>
-            <div><h3>上传原歌曲</h3><p>选择你想让角色翻唱的音频</p></div>
+            <div><h3>上传原歌曲 / 视频</h3><p>支持直接上传抖音 MP4，自动提取其中的音轨</p></div>
           </div>
           <label id="dropZone" class="upload-box main-upload" for="sourceFile">
-            <input id="sourceFile" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.opus">
+            <input id="sourceFile" type="file" accept="audio/*,video/mp4,video/quicktime,video/x-matroska,video/webm,.wav,.mp3,.flac,.m4a,.ogg,.opus,.aac,.mp4,.mov,.m4v,.mkv,.webm,.avi">
             <span class="upload-icon large">♫</span>
-            <strong id="sourceFileName">将音频拖到这里，或点击上传</strong>
-            <small>支持 WAV / MP3 / FLAC / M4A / OGG / OPUS</small>
+            <strong id="sourceFileName">将音频或视频拖到这里，或点击上传</strong>
+            <small>音频：WAV / MP3 / FLAC / M4A / OGG · 视频：MP4 / MOV / MKV / WEBM / AVI</small>
             <span class="upload-limit">单文件最大 250 MB · 最长 15 分钟</span>
           </label>
           <div id="sourceMeta" class="file-meta hidden">
-            <span class="file-icon">♫</span>
+            <span id="sourceMetaIcon" class="file-icon">♫</span>
             <div><b id="sourceMetaName"></b><small id="sourceMetaSize"></small></div>
             <button id="clearSourceBtn" class="icon-button" type="button" aria-label="移除音频">×</button>
           </div>
           <audio id="sourcePreview" class="audio-preview hidden" controls></audio>
+          <video id="sourceVideoPreview" class="video-preview hidden" controls playsinline preload="metadata"></video>
 
           <div class="source-mode">
             <div><b>音频类型</b><small>选择是否需要先分离人声</small></div>
@@ -123,7 +124,7 @@
               <span class="toggle-text">已是纯人声</span>
             </label>
           </div>
-          <div class="mode-hint" id="modeHint">默认按完整歌曲处理：Demucs 自动分离人声与伴奏，转换后重新混音。</div>
+          <div class="mode-hint" id="modeHint">上传完整歌曲或抖音视频均可：视频会先自动提取音轨，再由 Demucs 分离人声。</div>
         </section>
       </div>
 
@@ -177,6 +178,7 @@
         </div>
         <div class="progress-track"><span id="progressBar"></span></div>
         <div class="pipeline-steps">
+          <span data-stage="extracting">视频提取音轨</span>
           <span data-stage="separating">人声分离</span>
           <span data-stage="converting">音色转换</span>
           <span data-stage="mixing">混音导出</span>
