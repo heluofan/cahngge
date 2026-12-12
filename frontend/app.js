@@ -121,7 +121,7 @@ async function testServerConnection() {
     const gpuText = (data.gpu_names || []).join("、") || (data.cuda_available ? "NVIDIA GPU" : "未检测到 CUDA GPU");
     setMessage(
       $("serverConnectionMessage"),
-      "连接成功 · " + gpuText + (data.profile_engine === "rvc" ? " · 若叶睦 RVC 已就绪" : " · 角色模型待检查"),
+      "连接成功 · 物理 GPU " + (data.selected_physical_gpu_id === undefined ? "?" : data.selected_physical_gpu_id) + " · " + gpuText + (data.profile_engine === "rvc" ? " · 若叶睦 RVC 已就绪" : " · 角色模型待检查"),
       false
     );
     return data;
@@ -242,9 +242,9 @@ async function refreshHealth() {
     } else if (!data.cuda_available) {
       setHealth(false, "服务器未检测到 CUDA");
     } else if (data.profile_engine === "rvc") {
-      setHealth(true, (data.gpu_names || ["GPU"])[0] + " · 若叶睦 RVC 已就绪");
+      setHealth(true, "物理 GPU " + (data.selected_physical_gpu_id === undefined ? "?" : data.selected_physical_gpu_id) + " · " + (data.gpu_names || ["GPU"])[0] + " · 若叶睦 RVC 已就绪");
     } else {
-      setHealth(true, (data.gpu_names || ["GPU"])[0] + " · 推理引擎已连接");
+      setHealth(true, "物理 GPU " + (data.selected_physical_gpu_id === undefined ? "?" : data.selected_physical_gpu_id) + " · " + (data.gpu_names || ["GPU"])[0] + " · 推理引擎已连接");
     }
   } catch (error) {
     updateServerConnectionUi(false, "服务器连接中断");
