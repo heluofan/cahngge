@@ -162,6 +162,62 @@ def probe_duration(path: Path) -> float:
         raise ValueError("音频时长无法识别。") from exc
 
 
+def probe_loudness(path: Path) -> dict[str, float]:
+    """Measure decoded audio loudness so silent/near-silent intermediates are not accepted."""
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", str(path),
+            "-af", "volumedetect", "-f", "null", "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "无法分析音频音量：" + (result.stderr or result.stdout)[-1200:]
+        )
+    output = result.stderr + "\n" + result.stdout
+
+    def read_db(field: str) -> float:
+        match = re.search(
+            rf"{field}:\\s*(-?inf|[-+]?\\d+(?:\\.\\d+)?)\\s*dB",
+            output,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            raise RuntimeError(f"FFmpeg 未返回 {field} 音量数据。")
+        return -120.0 if match.group(1).lower() == "-inf" else float(match.group(1))
+
+    return {"mean_db": read_db("mean_volume"), "peak_db": read_db("max_volume")}
+
+
+def log_audio_diagnostics(job_id: str, label: str, path: Path) -> dict[str, float]:
+    duration = probe_duration(path)
+    levels = probe_loudness(path)
+    add_log(
+        job_id,
+        f"[音频诊断] {label}: duration={duration:.2f}s, "
+        f"mean={levels['mean_db']:.1f}dB, peak={levels['peak_db']:.1f}dB",
+    )
+    return levels
+
+
+def assert_audio_present(
+    job_id: str,
+    label: str,
+    path: Path,
+    min_mean_db: float = -55.0,
+    min_peak_db: float = -40.0,
+) -> dict[str, float]:
+    levels = log_audio_diagnostics(job_id, label, path)
+    if levels["mean_db"] <= min_mean_db or levels["peak_db"] <= min_peak_db:
+        raise RuntimeError(
+            f"{label} 接近静音：平均音量 {levels['mean_db']:.1f} dB，"
+            f"峰值 {levels['peak_db']:.1f} dB。任务已停止，避免把无声结果标记为成功。"
+        )
+    return levels
+
+
 def safe_stem(filename: str) -> str:
     stem = Path(filename or "audio").stem
     stem = re.sub(r"[^0-9A-Za-z一-龥ぁ-んァ-ン_-]+", "_", stem).strip("_")
@@ -590,6 +646,11 @@ def process_job(
                     raise RuntimeError("Demucs 没有生成预期的人声/伴奏文件。")
                 vocal_path = vocal_candidates[0]
                 instrumental_path = instrumental_candidates[0]
+                assert_audio_present(job_id, "Demucs 分离人声", vocal_path)
+                log_audio_diagnostics(job_id, "Demucs 分离伴奏", instrumental_path)
+
+            if source_is_vocal:
+                assert_audio_present(job_id, "输入纯人声", vocal_path)
 
             update_job(
                 job_id,
@@ -611,7 +672,9 @@ def process_job(
                         "--f0-method", "rmvpe",
                         "--index", str(RVC_INDEX),
                         "--index-rate", "0.75",
-                        "--rms-mix-rate", "1.0",
+                        # 0.25 是 RVC 常用的输入音量包络保留比例，避免转换人声
+                        # 比 Demucs 原始人声小很多，最终被原伴奏掩盖。
+                        "--rms-mix-rate", "0.25",
                         "--protect", "0.33",
                         "--format", "wav",
                         "--overwrite",
@@ -621,6 +684,7 @@ def process_job(
                 )
                 if not converted_vocal.is_file():
                     raise RuntimeError("RVC 没有生成 WAV 输出文件。")
+                assert_audio_present(job_id, "RVC 转换人声", converted_vocal)
             else:
                 converted_dir = job_dir / "converted"
                 run_command(
@@ -648,6 +712,7 @@ def process_job(
                 if not converted_candidates:
                     raise RuntimeError("Seed-VC 没有生成 WAV 输出文件。")
                 converted_vocal = converted_candidates[-1]
+                assert_audio_present(job_id, "Seed-VC 转换人声", converted_vocal)
 
             update_job(
                 job_id,
@@ -689,6 +754,8 @@ def process_job(
                     ],
                     stage="mixing",
                 )
+
+            log_audio_diagnostics(job_id, "最终混音", wav_output)
 
             if output_format == "mp3":
                 final_output = job_dir / "cover.mp3"
