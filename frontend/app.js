@@ -3,6 +3,9 @@ const SERVER_URL_KEY = "cahngge.serverUrl";
 const SERVER_TOKEN_KEY = "cahngge.serverToken";
 const SERVER_TOKEN_SESSION_KEY = "cahngge.serverToken.session";
 const OUTPUT_DIR_KEY = "cahngge.outputDir";
+const DEPLOY_TOKEN_KEY = "cahngge.deployAgentToken";
+const DEPLOY_TOKEN_SESSION_KEY = "cahngge.deployAgentToken.session";
+const DEPLOY_PATH_KEY = "cahngge.deployPath";
 
 let sourceFile = null;
 let referenceFile = null;
@@ -21,6 +24,13 @@ let testedUrl = "";
 let testedToken = "";
 let remoteCurrentPath = ".";
 let selectedOutputPath = localStorage.getItem(OUTPUT_DIR_KEY) || "outputs";
+let deployAgentToken = localStorage.getItem(DEPLOY_TOKEN_KEY) || sessionStorage.getItem(DEPLOY_TOKEN_SESSION_KEY) || "";
+let deployAgentConnected = false;
+let deployRoot = "/data/heluofan";
+let deployCurrentPath = "/data/heluofan";
+let deployTargetPath = localStorage.getItem(DEPLOY_PATH_KEY) || "/data/heluofan/cahngge";
+let deployPollTimer = null;
+let deployGpuDevices = [];
 
 function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
@@ -289,6 +299,253 @@ async function refreshProfile() {
     setMessage($("profileMessage"), error.message, true);
   }
 }
+function deployFetch(path, options) {
+  if (!deployAgentConnected || !serverBaseUrl || !deployAgentToken) {
+    return Promise.reject(new Error("请先连接服务器部署代理。"));
+  }
+  const requestOptions = options ? { ...options } : {};
+  const headers = new Headers(requestOptions.headers || {});
+  headers.set("Authorization", "Bearer " + deployAgentToken);
+  requestOptions.headers = headers;
+  return fetch(serverBaseUrl + "/deploy" + (path.startsWith("/") ? path : "/" + path), requestOptions);
+}
+function updateDeployTargetLabel() {
+  $("deployTargetPath").textContent = deployTargetPath;
+  localStorage.setItem(DEPLOY_PATH_KEY, deployTargetPath);
+  updateDeployButton();
+}
+function updateDeployButton() {
+  const gpuSelected = $("deployGpuSelect") && $("deployGpuSelect").value !== "";
+  const termsAccepted = $("acceptModelTerms") && $("acceptModelTerms").checked;
+  const targetSelected = deployTargetPath && deployTargetPath !== deployRoot;
+  if ($("deployServiceBtn")) {
+    $("deployServiceBtn").disabled = !(deployAgentConnected && gpuSelected && termsAccepted && targetSelected);
+  }
+}
+function setDeployAgentUi(connected, message) {
+  deployAgentConnected = Boolean(connected);
+  $("deployPanel").classList.toggle("hidden", !deployAgentConnected);
+  $("testDeployAgentBtn").textContent = deployAgentConnected ? "部署代理已连接" : "连接部署代理";
+  $("testDeployAgentBtn").classList.toggle("connected", deployAgentConnected);
+  if (message) setMessage($("deployAgentMessage"), message, !deployAgentConnected);
+  updateDeployButton();
+}
+function populateDeployGpuOptions(devices, defaultGpuId) {
+  deployGpuDevices = Array.isArray(devices) ? devices : [];
+  const select = $("deployGpuSelect");
+  select.replaceChildren();
+  deployGpuDevices.forEach((gpu) => {
+    const option = document.createElement("option");
+    option.value = String(gpu.id);
+    option.textContent = "GPU " + gpu.id + " · " + gpu.name;
+    select.appendChild(option);
+  });
+  const preferred = deployGpuDevices.some((gpu) => gpu.id === Number(defaultGpuId))
+    ? String(defaultGpuId)
+    : (deployGpuDevices[0] ? String(deployGpuDevices[0].id) : "");
+  if (preferred) select.value = preferred;
+  const selected = deployGpuDevices.find((gpu) => String(gpu.id) === select.value);
+  $("deployGpuInfo").textContent = selected
+    ? "显存 " + (selected.memory_used_mb / 1024).toFixed(1) + "/" + (selected.memory_total_mb / 1024).toFixed(1) + " GB · GPU 利用率 " + selected.utilization_pct + "%"
+    : "没有检测到 NVIDIA GPU。请检查服务器驱动和 nvidia-smi。";
+  updateDeployButton();
+}
+async function testDeployAgentConnection() {
+  const url = checkSecureServerUrl(normalizeServerUrl($("serverUrlInput").value));
+  const token = $("deployAgentTokenInput").value.trim();
+  if (!token) throw new Error("请填写部署代理密钥。");
+  $("testDeployAgentBtn").disabled = true;
+  $("testDeployAgentBtn").textContent = "正在检测…";
+  setMessage($("deployAgentMessage"), "正在连接部署代理并读取服务器 GPU…", false);
+  try {
+    const response = await fetch(url + "/deploy/health", {
+      headers: { Authorization: "Bearer " + token }
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.detail || ("部署代理返回 HTTP " + response.status));
+    serverBaseUrl = url;
+    deployAgentToken = token;
+    deployRoot = data.deploy_root || "/data/heluofan";
+    deployCurrentPath = deployRoot;
+    if (!localStorage.getItem(DEPLOY_PATH_KEY)) deployTargetPath = deployRoot + "/cahngge";
+    $("serverUrlInput").value = serverBaseUrl;
+    $("deployFolderCurrent").textContent = deployCurrentPath;
+    populateDeployGpuOptions(data.gpu_devices || [], data.default_gpu_id === undefined ? 2 : data.default_gpu_id);
+    if ($("rememberDeployAgentToken").checked) {
+      localStorage.setItem(DEPLOY_TOKEN_KEY, deployAgentToken);
+      sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
+    } else {
+      localStorage.removeItem(DEPLOY_TOKEN_KEY);
+      sessionStorage.setItem(DEPLOY_TOKEN_SESSION_KEY, deployAgentToken);
+    }
+    localStorage.setItem(SERVER_URL_KEY, serverBaseUrl);
+    setDeployAgentUi(true, "部署代理连接成功 · " + (data.gpu_devices || []).length + " 张 GPU · 默认 GPU " + data.default_gpu_id);
+    updateDeployTargetLabel();
+    await browseDeployFolders(deployCurrentPath);
+    return data;
+  } finally {
+    $("testDeployAgentBtn").disabled = false;
+    $("testDeployAgentBtn").textContent = deployAgentConnected ? "部署代理已连接" : "连接部署代理";
+  }
+}
+async function browseDeployFolders(path) {
+  const response = await deployFetch("/browse?path=" + encodeURIComponent(path || deployRoot));
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "读取部署目录失败。");
+  deployCurrentPath = data.current || deployRoot;
+  $("deployFolderCurrent").textContent = deployCurrentPath;
+  $("deployFolderUpBtn").disabled = !data.parent;
+  $("deployFolderList").replaceChildren();
+  if (!data.directories || data.directories.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "folder-empty";
+    empty.textContent = "当前目录没有子文件夹。可在下方新建项目文件夹。";
+    $("deployFolderList").appendChild(empty);
+  } else {
+    data.directories.forEach((folder) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "folder-item";
+      const name = document.createElement("span");
+      name.textContent = "📁  " + folder.name;
+      const action = document.createElement("span");
+      action.textContent = "进入 →";
+      row.append(name, action);
+      row.addEventListener("click", () => browseDeployFolders(folder.path).catch(showDeployError));
+      $("deployFolderList").appendChild(row);
+    });
+  }
+  updateDeployButton();
+}
+function showDeployError(error) {
+  setMessage($("deployAgentMessage"), error.message || "部署操作失败。", true);
+}
+async function createDeployFolder() {
+  const name = $("newDeployFolderName").value.trim();
+  if (!name) {
+    showDeployError(new Error("请填写新文件夹名称。"));
+    return;
+  }
+  $("createDeployFolderBtn").disabled = true;
+  try {
+    const response = await deployFetch("/mkdir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent: deployCurrentPath, name })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "创建项目文件夹失败。");
+    $("newDeployFolderName").value = "";
+    deployTargetPath = deployCurrentPath.replace(/\/$/, "") + "/" + name;
+    updateDeployTargetLabel();
+    await browseDeployFolders(deployCurrentPath);
+    setMessage($("deployAgentMessage"), "项目文件夹已创建并选为部署目录。", false);
+  } catch (error) {
+    showDeployError(error);
+  } finally {
+    $("createDeployFolderBtn").disabled = false;
+  }
+}
+function chooseCurrentDeployFolder() {
+  if (!deployCurrentPath || deployCurrentPath === deployRoot) {
+    showDeployError(new Error("请先进入一个项目子文件夹，不能直接把部署根目录作为项目目录。"));
+    return;
+  }
+  deployTargetPath = deployCurrentPath;
+  updateDeployTargetLabel();
+  setMessage($("deployAgentMessage"), "部署目录已选择：" + deployTargetPath, false);
+}
+function renderDeployJob(job) {
+  $("deployProgressPanel").classList.remove("hidden");
+  $("deployProgressMessage").textContent = job.message || "正在部署";
+  $("deployProgressPercent").textContent = (job.progress || 0) + "%";
+  $("deployProgressBar").style.width = (job.progress || 0) + "%";
+  $("deployLogs").textContent = (job.logs || []).join("\n") || "等待部署日志…";
+  if (job.status === "failed") {
+    if (deployPollTimer) clearTimeout(deployPollTimer);
+    $("deployProgressMessage").textContent = job.error || job.message || "部署失败";
+    $("deployProgressMessage").style.color = "#ff9eaa";
+    $("deployServiceBtn").disabled = false;
+    updateDeployButton();
+  }
+  if (job.status === "completed") {
+    if (deployPollTimer) clearTimeout(deployPollTimer);
+    $("deployProgressMessage").textContent = "部署成功 · GPU " + job.gpu_id + " · " + (job.gpu_name || "");
+    $("deployProgressMessage").style.color = "#9be4d0";
+    $("serverTokenInput").value = job.api_token || "";
+    lastTestPassed = true;
+    testedUrl = serverBaseUrl;
+    testedToken = job.api_token || "";
+    saveServerConnection()
+      .then(() => {
+        setMessage($("serverConnectionMessage"), "翻唱服务已自动连接。现在可以上传歌曲并点击若叶睦翻唱。", false);
+      })
+      .catch((error) => setMessage($("serverConnectionMessage"), error.message, true));
+    $("deployServiceBtn").disabled = false;
+  }
+}
+async function pollDeployJob(jobId) {
+  try {
+    const response = await deployFetch("/jobs/" + encodeURIComponent(jobId));
+    const job = await response.json();
+    if (!response.ok) throw new Error(job.detail || "无法读取部署进度。");
+    renderDeployJob(job);
+    if (job.status === "queued" || job.status === "running") {
+      deployPollTimer = setTimeout(() => pollDeployJob(jobId), 2000);
+    }
+  } catch (error) {
+    $("deployProgressMessage").textContent = error.message || "读取部署进度失败。";
+    $("deployProgressMessage").style.color = "#ff9eaa";
+    $("deployServiceBtn").disabled = false;
+    updateDeployButton();
+  }
+}
+async function deployVoiceService() {
+  if (!deployAgentConnected) return;
+  const gpuId = Number($("deployGpuSelect").value);
+  if (!$("acceptModelTerms").checked) {
+    showDeployError(new Error("请先确认已阅读社区模型使用条件。"));
+    return;
+  }
+  $("deployServiceBtn").disabled = true;
+  $("deployProgressPanel").classList.remove("hidden");
+  $("deployProgressMessage").textContent = "正在提交部署任务…";
+  $("deployProgressMessage").style.color = "";
+  $("deployProgressPercent").textContent = "0%";
+  $("deployProgressBar").style.width = "0%";
+  $("deployLogs").textContent = "正在连接服务器部署代理…";
+  try {
+    const response = await deployFetch("/deploy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target_dir: deployTargetPath,
+        gpu_id: gpuId,
+        accept_model_terms: true
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "部署任务提交失败。");
+    await pollDeployJob(data.job_id);
+  } catch (error) {
+    $("deployProgressMessage").textContent = error.message || "部署任务提交失败。";
+    $("deployProgressMessage").style.color = "#ff9eaa";
+    $("deployServiceBtn").disabled = false;
+    updateDeployButton();
+  }
+}
+function initializeDeploySettings() {
+  $("serverUrlInput").value = serverBaseUrl;
+  $("deployAgentTokenInput").value = deployAgentToken;
+  $("rememberDeployAgentToken").checked = Boolean(localStorage.getItem(DEPLOY_TOKEN_KEY));
+  updateDeployTargetLabel();
+  if (serverBaseUrl && deployAgentToken) {
+    testDeployAgentConnection().catch((error) => {
+      setDeployAgentUi(false, error.message || "部署代理未连接");
+    });
+  }
+}
+
 function setSelectedSource(file) {
   sourceFile = file || null;
   if (sourcePreviewUrl) URL.revokeObjectURL(sourcePreviewUrl);
@@ -320,6 +577,45 @@ function setSelectedReference(file) {
   }
   updateConvertButton();
 }
+
+$("testDeployAgentBtn").addEventListener("click", async () => {
+  try {
+    await testDeployAgentConnection();
+  } catch (error) {
+    setDeployAgentUi(false, error.message || "部署代理连接失败");
+  }
+});
+$("deployAgentTokenInput").addEventListener("input", () => {
+  setDeployAgentUi(false, "部署密钥已修改，请重新连接。");
+});
+$("refreshDeployFoldersBtn").addEventListener("click", () => browseDeployFolders(deployCurrentPath).catch(showDeployError));
+$("deployFolderUpBtn").addEventListener("click", () => {
+  const parent = deployCurrentPath === deployRoot ? null : deployCurrentPath.split("/").slice(0, -1).join("/") || deployRoot;
+  if (parent) browseDeployFolders(parent).catch(showDeployError);
+});
+$("createDeployFolderBtn").addEventListener("click", createDeployFolder);
+$("newDeployFolderName").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") createDeployFolder();
+});
+$("selectDeployFolderBtn").addEventListener("click", chooseCurrentDeployFolder);
+$("deployGpuSelect").addEventListener("change", () => {
+  const selected = deployGpuDevices.find((gpu) => String(gpu.id) === $("deployGpuSelect").value);
+  $("deployGpuInfo").textContent = selected
+    ? "显存 " + (selected.memory_used_mb / 1024).toFixed(1) + "/" + (selected.memory_total_mb / 1024).toFixed(1) + " GB · GPU 利用率 " + selected.utilization_pct + "%"
+    : "未选择 GPU。";
+  updateDeployButton();
+});
+$("acceptModelTerms").addEventListener("change", updateDeployButton);
+$("deployServiceBtn").addEventListener("click", deployVoiceService);
+$("copyBootstrapCommandBtn").addEventListener("click", async () => {
+  const command = $("bootstrapCommand").textContent.trim();
+  try {
+    await navigator.clipboard.writeText(command);
+    setMessage($("deployAgentMessage"), "首次启动命令已复制。", false);
+  } catch {
+    setMessage($("deployAgentMessage"), "浏览器不允许自动复制，请手动复制命令。", true);
+  }
+});
 
 $("openServerSettings").addEventListener("click", openServerSettings);
 $("chooseOutputFolderBtn").addEventListener("click", () => {
@@ -510,6 +806,7 @@ $("convertBtn").addEventListener("click", async () => {
 });
 
 function initializeServerSettings() {
+  initializeDeploySettings();
   $("serverUrlInput").value = serverBaseUrl;
   $("serverTokenInput").value = serverToken;
   $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
