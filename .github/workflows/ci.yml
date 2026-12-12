@@ -22,7 +22,7 @@ jobs:
       - name: Check browser JavaScript
         run: node --check frontend/app.js
       - name: Check installer syntax
-        run: bash -n scripts/install.sh scripts/install_rvc.sh
+        run: bash -n scripts/install.sh scripts/install_rvc.sh scripts/start_server.sh
       - name: Check required files
         run: |
           test -f frontend/index.html
@@ -32,3 +32,7 @@ jobs:
           test -f scripts/download_mutsumi_rvc.py
           test -f scripts/download_models.py
           test -f scripts/install_rvc.sh
+          test -f scripts/start_server.sh
+          test -f .env.example
+          test -f deploy/Caddyfile.example
+          test -f .github/workflows/pages.yml
