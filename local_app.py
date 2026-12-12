@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import posixpath
 import re
-import select
 import shlex
 import socketserver
 import threading
@@ -42,6 +41,17 @@ class SSHConnectRequest(BaseModel):
 
 
 class ForwardHandler(socketserver.BaseRequestHandler):
+    @staticmethod
+    def _copy_stream(source, destination) -> None:
+        try:
+            while True:
+                data = source.recv(65536)
+                if not data:
+                    break
+                destination.sendall(data)
+        except (OSError, EOFError, paramiko.SSHException):
+            pass
+
     def handle(self) -> None:
         transport = self.server.transport
         if transport is None or not transport.is_active():
@@ -56,18 +66,19 @@ class ForwardHandler(socketserver.BaseRequestHandler):
             )
             if channel is None:
                 return
-            while True:
-                readable, _, _ = select.select([self.request, channel], [], [], 30)
-                if not readable:
-                    if not transport.is_active():
-                        break
-                    continue
-                for source in readable:
-                    data = source.recv(65536)
-                    if not data:
-                        return
-                    destination = channel if source is self.request else self.request
-                    destination.sendall(data)
+            upstream = threading.Thread(
+                target=self._copy_stream,
+                args=(self.request, channel),
+                daemon=True,
+            )
+            upstream.start()
+            self._copy_stream(channel, self.request)
+            channel.close()
+            try:
+                self.request.shutdown(2)
+            except OSError:
+                pass
+            upstream.join(timeout=1)
         except (OSError, EOFError, paramiko.SSHException):
             return
         finally:
