@@ -14,6 +14,7 @@ let sourcePreviewUrl = null;
 let referencePreviewUrl = null;
 let resultObjectUrl = null;
 let pollTimer = null;
+const artifactObjectUrls = {};
 let profileReady = false;
 let profileEngine = null;
 let serverBaseUrl = (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/+$/, "");
@@ -42,15 +43,17 @@ function isVideoFile(file) {
 }
 function updateSourceModeHint() {
   const video = isVideoFile(sourceFile);
-  if ($("vocalOnly").checked) {
-    $("modeHint").textContent = video
-      ? "视频音轨会先自动提取；你已确认其中只有纯人声，因此跳过 Demucs 分离和伴奏混音。"
-      : "已选择纯人声模式：跳过 Demucs 分离，最终输出只有转换后的人声，不包含伴奏。";
-  } else {
-    $("modeHint").textContent = video
-      ? "视频上传后，服务器先用 FFmpeg 自动提取音轨，再由 Demucs 分离人声和伴奏，随后进行音色转换。"
-      : "默认按完整歌曲处理：Demucs 自动分离人声与伴奏，转换后重新混音。";
-  }
+  const inputIsVocal = $("vocalOnly").checked;
+  const outputIsVocalOnly = $("outputVocalOnly").checked;
+  const inputHint = inputIsVocal
+    ? "你已声明输入文件本身就是分离好的纯人声；只有 vocals.wav 这类文件才勾选。完整抖音视频/歌曲必须保持关闭，否则伴奏会直接进入 RVC。"
+    : video
+      ? "完整视频：服务器先提取音轨，再用 BS-Roformer 提取人声；不要勾选「输入已经是纯人声」。"
+      : "完整歌曲：服务器先用 BS-Roformer 提取人声；如果上传的是已分离 vocals.wav，才勾选「输入已经是纯人声」。";
+  const outputHint = outputIsVocalOnly
+    ? "成品只保留转换后的人声，不混入伴奏（推荐先这样试听）。"
+    : "成品会尝试把原伴奏混回转换后的人声。";
+  $("modeHint").textContent = inputHint + " " + outputHint;
 }
 function setMessage(node, message, isError) {
   node.textContent = message || "";
@@ -716,6 +719,8 @@ $("clearSourceBtn").addEventListener("click", () => {
 $("referenceConsent").addEventListener("change", updateConvertButton);
 $("rightsConsent").addEventListener("change", updateConvertButton);
 $("vocalOnly").addEventListener("change", updateSourceModeHint);
+$("outputVocalOnly").addEventListener("change", updateSourceModeHint);
+updateSourceModeHint();
 $("stepsRange").addEventListener("input", () => {
   $("stepsValue").textContent = $("stepsRange").value;
 });
@@ -769,11 +774,62 @@ function showProgress() {
   $("resultPanel").classList.add("hidden");
   $("progressPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
+async function renderJobArtifacts(job) {
+  const panel = $("artifactPanel");
+  const list = $("artifactList");
+  const entries = Object.entries(job.artifacts || {});
+  if (!entries.length) {
+    panel.classList.add("hidden");
+    return;
+  }
+  const signature = job.id + ":" + entries.map(([name]) => name).sort().join(",");
+  if (panel.dataset.signature === signature) return;
+  panel.dataset.signature = signature;
+  list.innerHTML = "";
+  panel.classList.remove("hidden");
+
+  const labels = {
+    source_vocal: "分离后原始人声（RVC 输入）",
+    converted_vocal: "RVC 转换后人声（未混伴奏）",
+    instrumental: "分离出的伴奏",
+  };
+  for (const [name, path] of entries) {
+    try {
+      const cacheKey = job.id + ":" + name;
+      let objectUrl = artifactObjectUrls[cacheKey];
+      if (!objectUrl) {
+        const response = await apiFetch(path);
+        if (!response.ok) continue;
+        objectUrl = URL.createObjectURL(await response.blob());
+        artifactObjectUrls[cacheKey] = objectUrl;
+      }
+      const card = document.createElement("div");
+      card.className = "artifact-card";
+      const title = document.createElement("b");
+      title.textContent = labels[name] || name;
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = objectUrl;
+      const download = document.createElement("a");
+      download.href = objectUrl;
+      download.download = (job.filename || "cover") + "_" + name + ".wav";
+      download.textContent = "下载 WAV";
+      card.append(title, audio, download);
+      list.appendChild(card);
+    } catch (error) {
+      console.warn("Unable to load diagnostic audio:", name, error);
+    }
+  }
+  if (!list.childElementCount) panel.classList.add("hidden");
+}
+
 async function renderJob(job) {
   $("progressMessage").textContent = job.message || "正在处理";
   $("progressPercent").textContent = (job.progress || 0) + "%";
   $("progressBar").style.width = (job.progress || 0) + "%";
   $("jobLogs").textContent = (job.logs || []).join("\n") || "等待任务日志…";
+  await renderJobArtifacts(job);
   const isVideoJob = job.source_type === "video";
   const stages = isVideoJob
     ? ["extracting", "separating", "converting", "mixing"]
@@ -837,6 +893,7 @@ $("convertBtn").addEventListener("click", async () => {
   body.append("file", sourceFile);
   body.append("profile_id", "wakaba-mutsumi");
   body.append("source_is_vocal", $("vocalOnly").checked ? "true" : "false");
+  body.append("output_vocal_only", $("outputVocalOnly").checked ? "true" : "false");
   body.append("pitch_shift", $("pitchRange").value);
   body.append("diffusion_steps", $("stepsRange").value);
   body.append("output_format", document.querySelector('input[name="format"]:checked').value);
@@ -847,6 +904,9 @@ $("convertBtn").addEventListener("click", async () => {
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "任务提交失败");
     activeJobId = data.job_id;
+    $("artifactPanel").classList.add("hidden");
+    $("artifactPanel").dataset.signature = "";
+    $("artifactList").innerHTML = "";
     showProgress();
     $("progressMessage").style.color = "";
     $("convertBtn").innerHTML = "<span>♫</span> 正在生成…";
