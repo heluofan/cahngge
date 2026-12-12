@@ -221,8 +221,9 @@ def assert_audio_present(
 def calculate_vocal_gain_db(
     source_levels: dict[str, float],
     converted_levels: dict[str, float],
+    instrumental_levels: dict[str, float] | None = None,
 ) -> float:
-    """Match converted-vocal loudness to the extracted source, with a vocal-forward offset."""
+    """Match converted vocals to source loudness and keep them near the backing level."""
     mean_loss = source_levels["mean_db"] - converted_levels["mean_db"]
     peak_loss = source_levels["peak_db"] - converted_levels["peak_db"]
     if mean_loss > 24.0 and peak_loss > 15.0:
@@ -233,6 +234,8 @@ def calculate_vocal_gain_db(
         )
 
     target_mean_db = source_levels["mean_db"] + 3.0
+    if instrumental_levels is not None:
+        target_mean_db = max(target_mean_db, instrumental_levels["mean_db"] - 8.0)
     requested_gain_db = target_mean_db - converted_levels["mean_db"]
     # Do not amplify by an unlimited amount: that would also raise conversion noise.
     return round(max(-18.0, min(12.0, requested_gain_db)), 1)
@@ -745,7 +748,9 @@ def process_job(
                     "为避免伴奏继续播放而人声提前结束，已停止导出。"
                 )
 
-            vocal_gain_db = calculate_vocal_gain_db(source_vocal_levels, converted_vocal_levels)
+            vocal_gain_db = calculate_vocal_gain_db(
+                source_vocal_levels, converted_vocal_levels, instrumental_levels
+            )
             instrumental_note = (
                 f"伴奏均值 {instrumental_levels['mean_db']:.1f}dB；"
                 if instrumental_levels is not None else "纯人声输入；"
@@ -757,7 +762,12 @@ def process_job(
                 f"{instrumental_note}自动补偿 {vocal_gain_db:+.1f}dB；"
                 "伴奏启用人声侧链闪避。",
             )
-            requested_gain_db = source_vocal_levels["mean_db"] + 3.0 - converted_vocal_levels["mean_db"]
+            target_vocal_mean_db = source_vocal_levels["mean_db"] + 3.0
+            if instrumental_levels is not None:
+                target_vocal_mean_db = max(
+                    target_vocal_mean_db, instrumental_levels["mean_db"] - 8.0
+                )
+            requested_gain_db = target_vocal_mean_db - converted_vocal_levels["mean_db"]
             if requested_gain_db > 12.0:
                 add_log(
                     job_id,
