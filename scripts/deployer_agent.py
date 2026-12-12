@@ -569,6 +569,28 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(401, {"detail": "部署代理密钥错误。"})
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/mkdir":
+            try:
+                payload = self.read_json()
+                parent = Path(str(payload.get("parent", DEPLOY_ROOT))).expanduser().resolve()
+                parent.relative_to(DEPLOY_ROOT)
+                name = str(payload.get("name", "")).strip()
+                if (
+                    not name
+                    or name in {".", ".."}
+                    or len(name) > 64
+                    or any(char in name for char in ("/", "\\", "\\0"))
+                ):
+                    raise ValueError("文件夹名称不合法。")
+                destination = (parent / name).resolve()
+                destination.relative_to(DEPLOY_ROOT)
+                destination.mkdir(parents=False, exist_ok=False)
+                self.send_json(201, list_directories(str(parent)))
+            except FileExistsError:
+                self.send_json(409, {"detail": "同名文件夹已经存在。"})
+            except (ValueError, OSError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"detail": str(exc)})
+            return
         if parsed.path != "/deploy":
             self.send_json(404, {"detail": "接口不存在。"})
             return
