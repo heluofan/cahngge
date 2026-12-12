@@ -21,7 +21,16 @@ PYTHON_BIN="$(command -v python3)"
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 
-curl -fsSL "$RAW_BASE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"
+if [[ -n "${DEPLOY_AGENT_SOURCE:-}" ]]; then
+  if [[ ! -f "$DEPLOY_AGENT_SOURCE" ]]; then
+    echo "DEPLOY_AGENT_SOURCE does not exist: $DEPLOY_AGENT_SOURCE" >&2
+    exit 1
+  fi
+  install -m 600 "$DEPLOY_AGENT_SOURCE" "$INSTALL_DIR/deployer_agent.py"
+else
+  curl -fsSL "$RAW_BASE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"
+  chmod 600 "$INSTALL_DIR/deployer_agent.py"
+fi
 "$PYTHON_BIN" -m py_compile "$INSTALL_DIR/deployer_agent.py"
 
 TOKEN_FILE="$CONFIG_DIR/token"
