@@ -77,24 +77,90 @@ PY
 RVC_SITE="$("$ROOT/.venv-rvc/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 printf '%s\n' "$RVC_DIR" > "$RVC_SITE/cahngge_rvc.pth"
 
-# HuBERT 与 RMVPE 是推理必需资产；不允许下载失败后仍把部署标记为成功。
-if [[ ! -f "$RVC_DIR/assets/hubert_base/config.json" \
-   || ! -f "$RVC_DIR/assets/hubert_base/preprocessor_config.json" \
-   || ! -f "$RVC_DIR/assets/hubert_base/pytorch_model.bin" \
-   || ! -f "$RVC_DIR/assets/rmvpe/rmvpe.pt" ]]; then
-  echo "Downloading RVC runtime assets (HuBERT + RMVPE) via HuggingFace mirror..."
-  mkdir -p "$RVC_DIR/assets/hubert_base" "$RVC_DIR/assets/rmvpe"
-  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" <<'PY'
-import os, sys
-from huggingface_hub import hf_hub_download, snapshot_download
+# HuBERT is not interchangeable with Facebook's generic HuBERT Base.
+# RVC v2 expects the RVC-provided ContentVec 500-class checkpoint.
+HUBERT_REPO="lj1995/VoiceConversionWebUI"
+HUBERT_REVISION="1be9d36ece685661920e1a7cb36eb0437c1e5581"
+HUBERT_DIR="$RVC_DIR/assets/hubert_base"
+HUBERT_MARKER="$HUBERT_DIR/.cahngge-source-revision"
 
-root = sys.argv[1]
-snapshot_download(
-    "facebook/hubert-base-ls960",
-    local_dir=os.path.join(root, "hubert_base"),
-    allow_patterns=["config.json", "preprocessor_config.json", "pytorch_model.bin"],
+hubert_asset_is_valid() {
+  [[ -f "$HUBERT_MARKER" ]] || return 1
+  [[ "$(cat "$HUBERT_MARKER")" == "$HUBERT_REVISION" ]] || return 1
+  "$ROOT/.venv-rvc/bin/python" - "$HUBERT_DIR/config.json" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+if not p.is_file():
+    raise SystemExit(1)
+try:
+    c = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+ok = (
+    "HubertModelWithFinalProj" in c.get("architectures", [])
+    and c.get("model_type") == "hubert"
+    and c.get("hidden_size") == 768
+    and c.get("num_hidden_layers") == 12
+    and c.get("classifier_proj_size") == 256
 )
-print("rmvpe:", hf_hub_download("lj1995/VoiceConversionWebUI", "rmvpe.pt", local_dir=os.path.join(root, "rmvpe")))
+raise SystemExit(0 if ok else 1)
+PY
+}
+
+if ! hubert_asset_is_valid; then
+  echo "Installing the RVC-specific ContentVec 500-class HuBERT checkpoint..."
+  # Remove the previously downloaded generic Facebook HuBERT so it cannot be
+  # silently reused. Download the exact RVC asset revision into assets/.
+  rm -rf "$HUBERT_DIR"
+  mkdir -p "$RVC_DIR/assets"
+  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" "$HUBERT_REVISION" <<'PY'
+import json, sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+
+assets = Path(sys.argv[1])
+revision = sys.argv[2]
+snapshot_download(
+    repo_id="lj1995/VoiceConversionWebUI",
+    revision=revision,
+    local_dir=str(assets),
+    allow_patterns=[
+        "hubert_base/config.json",
+        "hubert_base/preprocessor_config.json",
+        "hubert_base/pytorch_model.bin",
+    ],
+)
+hubert = assets / "hubert_base"
+config = json.loads((hubert / "config.json").read_text(encoding="utf-8"))
+if (
+    "HubertModelWithFinalProj" not in config.get("architectures", [])
+    or config.get("model_type") != "hubert"
+    or config.get("hidden_size") != 768
+    or config.get("num_hidden_layers") != 12
+    or config.get("classifier_proj_size") != 256
+):
+    raise SystemExit("Downloaded HuBERT config is not the expected RVC ContentVec 500-class checkpoint.")
+for name in ("config.json", "preprocessor_config.json", "pytorch_model.bin"):
+    path = hubert / name
+    if not path.is_file() or path.stat().st_size == 0:
+        raise SystemExit(f"Required RVC ContentVec asset missing or empty: {path}")
+(hubert / ".cahngge-source-revision").write_text(revision + "\n", encoding="utf-8")
+print(f"Verified RVC ContentVec checkpoint: lj1995/VoiceConversionWebUI@{revision}")
+PY
+fi
+
+if [[ ! -s "$RVC_DIR/assets/rmvpe/rmvpe.pt" ]]; then
+  echo "Downloading RMVPE weights..."
+  mkdir -p "$RVC_DIR/assets/rmvpe"
+  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets/rmvpe" <<'PY'
+import sys
+from huggingface_hub import hf_hub_download
+print(hf_hub_download(
+    "lj1995/VoiceConversionWebUI",
+    "rmvpe.pt",
+    local_dir=sys.argv[1],
+))
 PY
 fi
 
@@ -108,6 +174,15 @@ for required in \
     exit 1
   fi
 done
+
+"$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets/hubert_base/config.json" <<'PY'
+import json, sys
+from pathlib import Path
+c = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+if "HubertModelWithFinalProj" not in c.get("architectures", []) or c.get("classifier_proj_size") != 256:
+    raise SystemExit("Invalid HuBERT: RVC requires ContentVec 500-class, not generic Facebook HuBERT.")
+print("RVC HuBERT validated: ContentVec 500-class / 768-dim / 12-layer.")
+PY
 
 echo
 echo "RVC runtime installed."

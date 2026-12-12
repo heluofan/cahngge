@@ -15,6 +15,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from backend.rvc_assets import validate_rvc_hubert_config
+
 RVC_ROOT = Path(os.getenv("RVC_DIR", str(ROOT / "third_party" / "rvc"))).expanduser().resolve()
 
 
@@ -60,6 +64,14 @@ def prepare_runtime_assets() -> None:
             + ", ".join(missing)
             + f" (expected under {hubert_dir})"
         )
+    try:
+        validate_rvc_hubert_config(hubert_dir / "config.json")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            "The installed HuBERT is not the RVC ContentVec 500-class checkpoint. "
+            "Do not use facebook/hubert-base-ls960; reinstall from "
+            "lj1995/VoiceConversionWebUI/hubert_base. Details: " + str(exc)
+        ) from exc
     if not rmvpe_file.is_file():
         raise FileNotFoundError(f"RMVPE weights are missing: {rmvpe_file}")
     os.environ["rmvpe_root"] = str(rmvpe_file.parent)

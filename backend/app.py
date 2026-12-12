@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.audio_pipeline import find_demucs_stems
+from backend.rvc_assets import validate_rvc_hubert_config
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
@@ -340,6 +341,10 @@ def rvc_runtime_ready() -> bool:
     if RVC_SEPARATOR == "pymss":
         required += (RVC_DIR / "tools" / "pymss" / "cli.py",)
     if not RVC_PYTHON.is_file() or not all(path.is_file() for path in required):
+        return False
+    try:
+        validate_rvc_hubert_config(RVC_DIR / "assets" / "hubert_base" / "config.json")
+    except (OSError, ValueError):
         return False
     try:
         result = subprocess.run(

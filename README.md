@@ -141,7 +141,9 @@ SSH 连接成功后，网页会自动：
 
 - 模型卡：https://huggingface.co/TogetsuDo/mutsumi-rvc
 - 上游运行时：https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
-- 模型卡注明该模型为 Pallas-Bot-AI 准备。本项目核对了 Pallas-Bot-AI 的 RVC 子模块，固定到相同提交 `4338f12c3c28c80b3ac015e2d0df66c41592746d`，并通过 `scripts/infer_mutsumi_rvc.py` 检查 v2 / 40 kHz / F0 元数据与 768 维匹配索引。
+- 模型卡注明该模型为 Pallas-Bot-AI 准备。本项目核对了 Pallas-Bot-AI 的 RVC 子模块，固定到相同提交 `4338f12c3c28c80b3ac015e2d0df66c41592746d`。
+- **HuBERT 必须使用 RVC 专用 ContentVec 500-class 权重**，固定下载自 `lj1995/VoiceConversionWebUI/hubert_base`；禁止替换为 `facebook/hubert-base-ls960`。启动推理前会校验 `HubertModelWithFinalProj`、768 维和 12 层配置，防止再次静默加载错误特征模型。
+- 推理入口还会检查 v2 / 40 kHz / F0 元数据与 768 维匹配索引。
 - 推理参数采用该模型配套封装的起始值：RMVPE、index rate 0.55、protect 0.40、RMS mix 0.25。
 
 该模型是非官方社区训练产物。模型卡标注 `license=other`，没有提供标准许可条款，并声明未获角色、演员、作品或相关团体授权或认可。部署界面要求用户先阅读说明并确认使用条件。请自行核实模型、角色声音、歌曲和录音的授权及适用法律，不要将模型的可下载性视为商业使用许可。

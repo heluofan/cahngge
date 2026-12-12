@@ -40,6 +40,7 @@ jobs:
           test -f frontend/style.css
           test -f frontend/app.js
           test -f backend/app.py
+          test -f backend/rvc_assets.py
           test -f scripts/download_mutsumi_rvc.py
           test -f scripts/infer_mutsumi_rvc.py
           test -f scripts/download_models.py
