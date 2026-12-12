@@ -17,14 +17,14 @@ let pollTimer = null;
 let profileReady = false;
 let profileEngine = null;
 let serverBaseUrl = (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/+$/, "");
-let serverToken = localStorage.getItem(SERVER_TOKEN_KEY) || sessionStorage.getItem(SERVER_TOKEN_SESSION_KEY) || "";
+let serverToken = sessionStorage.getItem(SERVER_TOKEN_SESSION_KEY) || "";
 let serverConnected = false;
 let lastTestPassed = false;
 let testedUrl = "";
 let testedToken = "";
 let remoteCurrentPath = ".";
 let selectedOutputPath = localStorage.getItem(OUTPUT_DIR_KEY) || "outputs";
-let deployAgentToken = localStorage.getItem(DEPLOY_TOKEN_KEY) || sessionStorage.getItem(DEPLOY_TOKEN_SESSION_KEY) || "";
+let deployAgentToken = sessionStorage.getItem(DEPLOY_TOKEN_SESSION_KEY) || "";
 let deployAgentConnected = false;
 let deployRoot = "/data/heluofan";
 let deployCurrentPath = "/data/heluofan";
@@ -76,8 +76,8 @@ function openServerSettings() {
   $("serverUrlInput").value = serverBaseUrl;
   $("serverTokenInput").value = serverToken;
   $("deployAgentTokenInput").value = deployAgentToken;
-  $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
-  $("rememberDeployAgentToken").checked = Boolean(localStorage.getItem(DEPLOY_TOKEN_KEY));
+  $("rememberServerToken").checked = false;
+  $("rememberDeployAgentToken").checked = false;
   $("remoteFolderSection").classList.toggle("hidden", !serverConnected);
   $("deployPanel").classList.toggle("hidden", !deployAgentConnected);
 }
@@ -106,7 +106,7 @@ async function testServerConnection() {
   $("testServerConnectionBtn").disabled = true;
   $("testServerConnectionBtn").textContent = "正在连接…";
   $("saveServerConnectionBtn").disabled = true;
-  setMessage($("serverConnectionMessage"), "正在检测 HTTPS、API 密钥和 GPU 状态…", false);
+  setMessage($("serverConnectionMessage"), "正在检测 SSH 隧道、API 密钥和 GPU 状态…", false);
   try {
     const response = await fetch(url + "/api/health", {
       headers: { Authorization: "Bearer " + token }
@@ -135,13 +135,8 @@ async function saveServerConnection() {
   serverBaseUrl = testedUrl;
   serverToken = testedToken;
   localStorage.setItem(SERVER_URL_KEY, serverBaseUrl);
-  if ($("rememberServerToken").checked) {
-    localStorage.setItem(SERVER_TOKEN_KEY, serverToken);
-    sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
-  } else {
-    localStorage.removeItem(SERVER_TOKEN_KEY);
-    sessionStorage.setItem(SERVER_TOKEN_SESSION_KEY, serverToken);
-  }
+  localStorage.removeItem(SERVER_TOKEN_KEY);
+  sessionStorage.setItem(SERVER_TOKEN_SESSION_KEY, serverToken);
   updateServerConnectionUi(true, "5090 服务器已连接");
   $("remoteFolderSection").classList.remove("hidden");
   try {
@@ -370,21 +365,30 @@ async function testDeployAgentConnection() {
     deployAgentToken = token;
     deployRoot = data.deploy_root || "/data/heluofan";
     deployCurrentPath = deployRoot;
-    if (!localStorage.getItem(DEPLOY_PATH_KEY)) deployTargetPath = deployRoot + "/cahngge";
+    if (data.last_target_dir) {
+      deployTargetPath = data.last_target_dir;
+    } else if (!localStorage.getItem(DEPLOY_PATH_KEY)) {
+      deployTargetPath = deployRoot + "/cahngge";
+    }
     $("serverUrlInput").value = serverBaseUrl;
     $("deployFolderCurrent").textContent = deployCurrentPath;
     populateDeployGpuOptions(data.gpu_devices || [], data.default_gpu_id === undefined ? 2 : data.default_gpu_id);
-    if ($("rememberDeployAgentToken").checked) {
-      localStorage.setItem(DEPLOY_TOKEN_KEY, deployAgentToken);
-      sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
-    } else {
-      localStorage.removeItem(DEPLOY_TOKEN_KEY);
-      sessionStorage.setItem(DEPLOY_TOKEN_SESSION_KEY, deployAgentToken);
-    }
+    localStorage.removeItem(DEPLOY_TOKEN_KEY);
+    sessionStorage.setItem(DEPLOY_TOKEN_SESSION_KEY, deployAgentToken);
     localStorage.setItem(SERVER_URL_KEY, serverBaseUrl);
-    setDeployAgentUi(true, "部署代理连接成功 · " + (data.gpu_devices || []).length + " 张 GPU · 默认 GPU " + data.default_gpu_id);
+    setDeployAgentUi(true, "SSH 隧道已建立 · " + (data.gpu_devices || []).length + " 张 GPU · 默认 GPU " + data.default_gpu_id);
     updateDeployTargetLabel();
     await browseDeployFolders(deployCurrentPath);
+    if (data.api_token) {
+      $("serverTokenInput").value = data.api_token;
+      lastTestPassed = false;
+      try {
+        await testServerConnection();
+        await saveServerConnection();
+      } catch (error) {
+        setMessage($("serverConnectionMessage"), "SSH 已连接，但翻唱 API 尚未就绪：" + (error.message || ""), true);
+      }
+    }
     return data;
   } finally {
     $("testDeployAgentBtn").disabled = false;
