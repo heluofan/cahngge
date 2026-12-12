@@ -18,14 +18,17 @@ jobs:
         with:
           node-version: "22"
       - name: Check Python syntax
-        run: python -m compileall -q backend
+        run: python -m compileall -q backend scripts
       - name: Check browser JavaScript
         run: node --check frontend/app.js
       - name: Check installer syntax
-        run: bash -n scripts/install.sh
+        run: bash -n scripts/install.sh scripts/install_rvc.sh
       - name: Check required files
         run: |
           test -f frontend/index.html
           test -f frontend/style.css
           test -f frontend/app.js
           test -f backend/app.py
+          test -f scripts/download_mutsumi_rvc.py
+          test -f scripts/download_models.py
+          test -f scripts/install_rvc.sh
