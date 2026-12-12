@@ -42,7 +42,26 @@ Seed-VC publishes a dedicated 44.1 kHz singing-voice-conversion model. It suppor
 - Internet access for first-time source/model downloads
 - Suggested: 12 GB+ VRAM for comfortable inference; long-song separation/conversion takes longer
 
-## Install the GPU server (Ubuntu + NVIDIA)
+## One-click deployment from the browser
+
+The browser cannot open an SSH connection directly. Install the small deployment agent once on the target GPU host; after that, clone/update, dependency installation, model setup, GPU selection and API startup are triggered from the web UI.
+
+1. SSH to the GPU host as the normal account that owns `/data/heluofan`.
+2. Run the bootstrap command once:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/heluofan/cahngge/main/scripts/bootstrap_deployer.sh | bash
+   ```
+
+3. The bootstrap installs a standard-library Python agent as a user service (or a background process if the user systemd manager is unavailable). It listens on `127.0.0.1:8099`, is restricted to `/data/heluofan`, and prints a private deployment token. Do not publish port 8099 directly.
+4. Configure an HTTPS reverse proxy. `deploy/Caddyfile.example` routes `/deploy/*` to the deployment agent on 8099 and all other paths to the app on 8088. Replace the example hostname with your actual GPU-server domain.
+5. Open the GitHub Pages control panel, enter the HTTPS base URL and deployment token, then click **连接部署代理**. The page reads physical GPU IDs and VRAM usage from `nvidia-smi`.
+6. Choose a project directory (default `/data/heluofan/cahngge`) and a GPU (default physical GPU 2), confirm the community model notice, and click **一键部署 / 更新翻唱服务**.
+7. The agent clones or fast-forward-updates this fixed GitHub repository, installs the app and RVC environments, downloads and verifies the selected voice model, writes the API token and physical GPU selection, starts the service, and returns the API token to the browser. The UI then connects to the app automatically.
+
+The deployment agent does not provide an arbitrary shell. It only deploys this repository, refuses to overwrite a non-empty unrelated directory or a dirty Git checkout, and will not stop an unrelated process occupying the app port. If the existing HTTPS ingress runs on another host, route it to the agent over a private network; only set `DEPLOY_AGENT_BIND=0.0.0.0` when the host firewall restricts access to trusted ingress nodes.
+
+## Install the GPU server manually (Ubuntu + NVIDIA)
 
 On the RTX 5090 server, clone the repository and install the inference environments:
 
@@ -83,7 +102,7 @@ The installer creates a random `API_TOKEN` in the ignored `.env` file and prints
 
 The browser control panel is hosted on GitHub Pages, so the GPU API must be reachable through HTTPS. Do not expose port 8088 directly to the public internet. Put Caddy, Nginx, or your existing Ingress in front of the API and proxy to `127.0.0.1:8088`.
 
-A Caddy example is provided at `deploy/Caddyfile.example`. Replace `gpu.example.com` with a domain whose DNS points to your GPU server. Caddy will manage TLS certificates automatically.
+A complete Caddy example is provided at `deploy/Caddyfile.example`. Replace `gpu.example.com` with a domain whose DNS points to your GPU server. Caddy will manage TLS certificates automatically and route the deployment agent at `/deploy/*` separately from the app API.
 
 If the GPU worker runs behind Kubernetes Service/Ingress rather than a reverse proxy on the same host, set `BIND_HOST=0.0.0.0` in `.env`, keep the Service private to the cluster, and terminate HTTPS at your Ingress. Do not expose the worker port directly to the public internet.
 
@@ -101,11 +120,11 @@ The control panel is static; model inference and all uploaded audio processing r
 
 ## First-time setup in the browser
 
-1. Open the GitHub Pages control panel and click **连接 5090 服务器**.
-2. Enter the server HTTPS address (for example, `https://gpu.example.com`) and the `API_TOKEN` printed by the installer.
-3. Click **测试连接**, then **保存并连接**. The page checks the GPU and the voice model.
-4. Open **选择文件夹** to browse the server workspace. You can enter existing folders or create a new one, then set the current folder as the output directory.
-5. Upload a song and click **若叶睦翻唱**. The song is uploaded directly to the 5090 server; progress, playback, and download are handled in the browser.
+1. Complete the one-time deployment-agent bootstrap above and configure HTTPS routing.
+2. Open the GitHub Pages control panel, enter the HTTPS base URL and deployment-agent token, then click **连接部署代理**.
+3. Choose the project folder and physical GPU. GPU 2 is selected by default; the actual device list and VRAM usage come from `nvidia-smi`.
+4. Confirm the notice for the unofficial community model and click **一键部署 / 更新翻唱服务**. The browser shows installation logs and progress, then automatically connects to the app API.
+5. For later use, simply upload a song and click **若叶睦翻唱**. Choose the server output folder in the same settings window if needed.
 
 The folder browser is intentionally restricted to `WORKSPACE_ROOT` (default: `data/workspace`). It is not a general-purpose server file manager and cannot browse system directories or run shell commands.
 
@@ -137,13 +156,15 @@ Environment variables:
 - `RVC_DIR`: RVC source checkout (default: `third_party/rvc`)
 - `RVC_PYTHON`: isolated RVC Python executable (default: `.venv-rvc/bin/python`)
 - `MUTSUMI_RVC_MODEL` / `MUTSUMI_RVC_INDEX`: override local character model paths
-- `CUDA_VISIBLE_DEVICES`: choose the GPU visible to this service (default: all visible GPUs; Seed-VC uses the first visible GPU)
+- `GPU_ID`: physical GPU index selected for this service (default: `2`; the app sees it as `cuda:0`)
+- `CUDA_VISIBLE_DEVICES`: set automatically by `scripts/start_server.sh` from `GPU_ID`
 
 ## Notes
 
 - The GitHub Pages control panel is only a browser UI; model inference runs on the remote server GPU, not in the browser.
 - All API endpoints require the bearer token generated during installation. Keep the token private and use HTTPS.
-- The folder browser only exposes directories inside `WORKSPACE_ROOT`; selected output folders are used for completed covers.
+- The deployment folder browser only exposes directories inside `/data/heluofan`; the output folder browser only exposes directories inside `WORKSPACE_ROOT`.
+- The deployment agent listens on localhost by default and must be reached through an HTTPS reverse proxy; never expose port 8099 directly to the public internet.
 - Full-mix mode uses Demucs first. Isolated-vocal mode skips separation and exports the converted vocal only.
 - When installed, the 若叶睦 RVC v2 community model is selected automatically. Its source is unofficial and its license metadata is unclear; do not assume official authorization.
 - Seed-VC is a fallback: the generic model is not a 若叶睦-specific model. Similarity depends on the quality and permitted use of the reference recording.
