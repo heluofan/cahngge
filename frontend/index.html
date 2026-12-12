@@ -334,7 +334,8 @@
       </section>
       <section class="bootstrap-note">
         <b>首次使用：启动一次部署代理</b>
-        <p>在你的服务器终端执行一次下面的命令。它只安装一个受限部署代理，不会安装翻唱模型；之后项目部署、GPU 选择和更新都可以在网页中完成。</p>
+        <p>先连接已有的 5090 主机，再执行一次 bootstrap。它只安装受限部署代理，不会安装翻唱模型；之后项目部署、GPU 选择和更新都可以在网页中完成。</p>
+        <code>ssh -p 11079 heluofan@112.27.96.69</code>
         <code id="bootstrapCommand">curl -fsSL https://raw.githubusercontent.com/heluofan/cahngge/main/scripts/bootstrap_deployer.sh | bash</code>
         <button id="copyBootstrapCommandBtn" class="text-button" type="button">复制首次启动命令</button>
         <small>服务器：k8s-gpu-04 · SSH 112.27.96.69:11079 · 用户 heluofan。部署代理默认只监听本机 127.0.0.1:8099。</small>
