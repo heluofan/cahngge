@@ -1,0 +1,6 @@
+# Replace gpu.example.com with a DNS name pointing to the 5090 server.
+# Caddy automatically obtains and renews a TLS certificate.
+gpu.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8088
+}
