@@ -57,10 +57,16 @@ async function refreshProfile() {
       $("profileBadge").innerHTML = "<i></i> 若叶睦 RVC 模型已就绪";
       $("profileInstructionsText").textContent = "专属 RVC 模型已安装。现在只需上传歌曲即可直接转换，无需再上传参考音频。";
       $("referenceSetup").classList.add("hidden");
+      $("stepsSetting").classList.add("hidden");
+      $("settingsGrid").classList.add("rvc-mode");
+      $("stepsDescription").textContent = "当前 RVC 模型不使用扩散步数；音高调整仍然有效。";
     } else if (profileEngine === "seedvc") {
       $("profileBadge").innerHTML = "<i></i> Seed-VC 参考音色已配置";
       $("profileInstructionsText").textContent = "当前使用 Seed-VC 参考音色模式。参考声音已保存，之后只需上传歌曲。";
       $("referenceSetup").classList.remove("hidden");
+      $("stepsSetting").classList.remove("hidden");
+      $("settingsGrid").classList.remove("rvc-mode");
+      $("stepsDescription").textContent = "越高通常越慢，建议先使用 40。";
     } else {
       $("profileBadge").innerHTML = "<i></i> 等待配置角色模型";
       if (profile && profile.rvc_model_ready && !profile.rvc_runtime_ready) {
@@ -69,6 +75,9 @@ async function refreshProfile() {
         $("profileInstructionsText").textContent = "推荐先执行 bash scripts/install_rvc.sh 安装 RVC 运行环境，再在主环境运行 python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms 下载模型；也可以上传 3–25 秒参考声音使用 Seed-VC。";
       }
       $("referenceSetup").classList.remove("hidden");
+      $("stepsSetting").classList.remove("hidden");
+      $("settingsGrid").classList.remove("rvc-mode");
+      $("stepsDescription").textContent = "越高通常越慢，建议先使用 40。";
     }
     $("saveProfileBtn").textContent = profileEngine === "seedvc" ? "更新参考音色" : "保存参考音色";
     updateConvertButton();
