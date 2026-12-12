@@ -124,3 +124,6 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
   .panel { padding: 17px; border-radius: 15px; }.settings-grid { grid-template-columns: 1fr; gap: 23px; }.format-setting { grid-column: auto; }
   .footer { flex-direction: column; }.topbar-right { font-size: 9px; }
 }
+
+.model-link { display: inline-block; margin-top: 8px; color: #e7a8c7; font-size: 9px; text-decoration: none; border-bottom: 1px solid rgba(231,168,199,.3); padding-bottom: 2px; }
+.model-link:hover { color: #ffd0e5; border-color: #ffd0e5; }
