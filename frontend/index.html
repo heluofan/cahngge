@@ -215,23 +215,100 @@
         <label class="server-field">
           <span>服务器 HTTPS 地址</span>
           <input id="serverUrlInput" type="url" placeholder="https://gpu.example.com" autocomplete="url">
-          <small>填写指向 GPU 服务的域名，不要填写 GitHub 地址。</small>
+          <small>部署代理与翻唱 API 共用这个域名；HTTPS 反向代理需将 /deploy 转发到 8099、其余请求转发到 8088。</small>
         </label>
         <label class="server-field">
-          <span>服务器 API 密钥</span>
-          <input id="serverTokenInput" type="password" placeholder="粘贴安装脚本生成的 API_TOKEN" autocomplete="off">
-          <small>密钥只用于连接你的服务器，不会提交到 GitHub。</small>
+          <span>部署代理密钥</span>
+          <input id="deployAgentTokenInput" type="password" placeholder="粘贴服务器首次启动部署代理时生成的密钥" autocomplete="off">
+          <small>这是部署权限密钥，与翻唱 API 密钥分开。建议仅保留在当前浏览器会话。</small>
+        </label>
+        <label class="check-row remember-token-row">
+          <input id="rememberDeployAgentToken" type="checkbox">
+          <span>在这台私人电脑上记住部署密钥</span>
+        </label>
+        <div class="server-action-row">
+          <button id="testDeployAgentBtn" class="button button-secondary" type="button">连接部署代理</button>
+        </div>
+        <div id="deployAgentMessage" class="inline-message" aria-live="polite"></div>
+      </div>
+
+      <section id="deployPanel" class="deploy-panel hidden">
+        <div class="folder-section-heading">
+          <div><b>一键部署若叶睦翻唱服务</b><small>自动克隆/更新 GitHub 项目、安装依赖、下载模型、绑定 GPU 并启动服务。</small></div>
+          <span class="deploy-ready-dot">● 已连接</span>
+        </div>
+
+        <div class="deploy-config-grid">
+          <div class="deploy-config-card">
+            <span class="deploy-config-label">部署 GPU</span>
+            <select id="deployGpuSelect" class="deploy-gpu-select">
+              <option value="2" selected>GPU 2 · 默认</option>
+            </select>
+            <small id="deployGpuInfo">连接部署代理后自动读取服务器 GPU 型号和显存。</small>
+          </div>
+          <div class="deploy-config-card">
+            <span class="deploy-config-label">部署目录</span>
+            <div id="deployTargetPath" class="deploy-target-path">/data/heluofan/cahngge</div>
+            <small>默认目录，可在下面浏览并选择其他目录。</small>
+          </div>
+        </div>
+
+        <div class="folder-section-heading deploy-folder-heading">
+          <div><b>选择服务器项目文件夹</b><small>只能访问部署代理开放的 /data/heluofan 目录及其子目录。</small></div>
+          <button id="refreshDeployFoldersBtn" class="text-button" type="button">刷新</button>
+        </div>
+        <div class="folder-current-row">
+          <span class="folder-icon">▣</span>
+          <span id="deployFolderCurrent">/data/heluofan</span>
+          <button id="deployFolderUpBtn" class="text-button" type="button" disabled>上一级</button>
+        </div>
+        <div id="deployFolderList" class="remote-folder-list">
+          <div class="folder-empty">连接部署代理后加载目录。</div>
+        </div>
+        <div class="folder-create-row">
+          <input id="newDeployFolderName" type="text" maxlength="64" placeholder="新建项目文件夹，例如 cahngge">
+          <button id="createDeployFolderBtn" class="button button-secondary" type="button">创建文件夹</button>
+        </div>
+        <div class="folder-select-row">
+          <span>将当前目录设为项目目录</span>
+          <button id="selectDeployFolderBtn" class="button button-secondary" type="button">选择当前目录</button>
+        </div>
+
+        <label class="check-row deploy-terms-row">
+          <input id="acceptModelTerms" type="checkbox">
+          <span>我已阅读并确认 <a href="https://huggingface.co/TogetsuDo/mutsumi-rvc" target="_blank" rel="noopener noreferrer">若叶睦非官方社区 RVC 模型说明</a>，了解其 license=other、没有标准许可声明，并自行确认我的使用方式合法。</span>
+        </label>
+        <button id="deployServiceBtn" class="button button-primary full-width" type="button" disabled>
+          <span>⚡</span> 一键部署 / 更新翻唱服务 <span class="button-arrow">→</span>
+        </button>
+        <div id="deployProgressPanel" class="deploy-progress-panel hidden">
+          <div class="deploy-progress-heading">
+            <b id="deployProgressMessage">等待部署</b>
+            <span id="deployProgressPercent">0%</span>
+          </div>
+          <div class="deploy-progress-track"><div id="deployProgressBar"></div></div>
+          <pre id="deployLogs" class="deploy-logs">部署日志将在这里显示…</pre>
+        </div>
+      </section>
+
+      <section class="manual-api-section">
+        <div class="folder-section-heading">
+          <div><b>已有翻唱服务？直接连接</b><small>如果服务已部署，可跳过一键部署，直接填写 API 密钥。</small></div>
+        </div>
+        <label class="server-field">
+          <span>翻唱服务 API 密钥</span>
+          <input id="serverTokenInput" type="password" placeholder="部署完成后会自动填写" autocomplete="off">
         </label>
         <label class="check-row remember-token-row">
           <input id="rememberServerToken" type="checkbox">
-          <span>在这台私人电脑上记住密钥（不勾选则只保留到浏览器会话结束）</span>
+          <span>在这台私人电脑上记住翻唱 API 密钥</span>
         </label>
         <div class="server-action-row">
-          <button id="testServerConnectionBtn" class="button button-secondary" type="button">测试连接</button>
+          <button id="testServerConnectionBtn" class="button button-secondary" type="button">测试翻唱服务</button>
           <button id="saveServerConnectionBtn" class="button button-primary" type="button" disabled>保存并连接</button>
         </div>
         <div id="serverConnectionMessage" class="inline-message" aria-live="polite"></div>
-      </div>
+      </section>
 
       <section id="remoteFolderSection" class="remote-folder-section hidden">
         <div class="folder-section-heading">
@@ -255,7 +332,14 @@
           <button id="selectRemoteFolderBtn" class="button button-primary" type="button">将当前文件夹设为输出目录</button>
         </div>
       </section>
-      <p class="modal-security-note"><span>♢</span> 安全提示：请使用 HTTPS 和独立 API 密钥。文件夹浏览限制在服务器工作区内，不提供远程终端或任意系统文件访问。</p>
+      <section class="bootstrap-note">
+        <b>首次使用：启动一次部署代理</b>
+        <p>在你的服务器终端执行一次下面的命令。它只安装一个受限部署代理，不会安装翻唱模型；之后项目部署、GPU 选择和更新都可以在网页中完成。</p>
+        <code id="bootstrapCommand">curl -fsSL https://raw.githubusercontent.com/heluofan/cahngge/main/scripts/bootstrap_deployer.sh | bash</code>
+        <button id="copyBootstrapCommandBtn" class="text-button" type="button">复制首次启动命令</button>
+        <small>服务器：k8s-gpu-04 · SSH 112.27.96.69:11079 · 用户 heluofan。部署代理默认只监听本机 127.0.0.1:8099。</small>
+      </section>
+      <p class="modal-security-note"><span>♢</span> 安全提示：部署代理只允许部署固定 GitHub 项目，并限制在 /data/heluofan 目录内；不会提供任意远程终端或系统目录访问。</p>
     </section>
   </div>
 
