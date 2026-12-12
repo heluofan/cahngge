@@ -90,9 +90,10 @@ If you use a different front-end origin, add that origin to `CORS_ORIGINS` in `.
 ### Publish the browser control panel
 
 1. Open the repository's **Settings → Pages**.
-2. Set **Build and deployment → Source** to **GitHub Actions**.
-3. The workflow `.github/workflows/pages.yml` will publish the `frontend/` directory after a push to `main`.
-4. Open `https://heluofan.github.io/cahngge/`.
+2. Set **Build and deployment → Source** to **GitHub Actions** and save.
+3. Open **Actions → Deploy web control panel → Run workflow** for the first deployment. The repository integration cannot enable Pages automatically, so this one-time setting is required.
+4. After the first successful deployment, frontend changes pushed to `main` deploy automatically.
+5. Open `https://heluofan.github.io/cahngge/`.
 
 The control panel is static; model inference and all uploaded audio processing remain on your 5090 server.
 
