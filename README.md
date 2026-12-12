@@ -43,7 +43,7 @@ Linux GPU 服务器
 下载或克隆本仓库到本机，然后双击：
 
 ```text
-scripts\\run_local_windows.bat
+scripts/run_local_windows.bat
 ```
 
 启动脚本会自动创建 `.venv-local`、安装本机控制程序依赖，并打开：
