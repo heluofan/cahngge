@@ -80,7 +80,7 @@ class ForwardHandler(socketserver.BaseRequestHandler):
             self._copy_stream(channel, self.request)
             channel.close()
             try:
-                self.request.shutdown(2)
+                self.request.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
             upstream.join(timeout=1)
