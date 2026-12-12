@@ -9,6 +9,7 @@ continue if you have independently confirmed that your intended use is lawful.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
@@ -16,9 +17,18 @@ from huggingface_hub import hf_hub_download
 ROOT = Path(__file__).resolve().parents[1]
 DEST = ROOT / "data" / "models" / "wakaba-mutsumi"
 REPO_ID = "TogetsuDo/mutsumi-rvc"
+REVISION = "3b2640f10ba8a9774abf17c9f217df60f3e2b18b"
 FILES = [
-    "mutsumi.pth",
-    "added_IVF345_Flat_nprobe_1_mutsumi_v2.index",
+    (
+        "mutsumi.pth",
+        "988f7fddb83108d560c60993a6544062ac93c094934e3070a7a21650b22ceb9c",
+        55223661,
+    ),
+    (
+        "added_IVF345_Flat_nprobe_1_mutsumi_v2.index",
+        "485866062b1ab31d3349fec176fc90fdb26ab07746151e7aaf3917f9c19dd28d",
+        42553419,
+    ),
 ]
 
 parser = argparse.ArgumentParser()
@@ -39,8 +49,23 @@ if not args.accept_unofficial_model_terms:
 DEST.mkdir(parents=True, exist_ok=True)
 print("WARNING: unofficial community model; license is listed as 'other'.")
 print("Do not redistribute it or present generated audio as an official performance.")
-for filename in FILES:
+for filename, expected_sha256, expected_size in FILES:
     print(f"Downloading {filename} ...")
-    hf_hub_download(repo_id=REPO_ID, filename=filename, local_dir=str(DEST))
+    downloaded = Path(
+        hf_hub_download(
+            repo_id=REPO_ID,
+            filename=filename,
+            revision=REVISION,
+            local_dir=str(DEST),
+        )
+    )
+    if downloaded.stat().st_size != expected_size:
+        downloaded.unlink(missing_ok=True)
+        raise SystemExit(f"Unexpected file size for {filename}; refusing to use it.")
+    digest = hashlib.sha256(downloaded.read_bytes()).hexdigest()
+    if digest != expected_sha256:
+        downloaded.unlink(missing_ok=True)
+        raise SystemExit(f"SHA256 mismatch for {filename}; refusing to use it.")
+    print(f"Verified SHA256: {digest}")
 print(f"\nModel files saved under: {DEST}")
 print("The web app will use this RVC model automatically after RVC runtime installation.")
