@@ -346,6 +346,12 @@ def start_application(job_id: str, target: Path, api_token: str) -> None:
     unit_path = write_user_service(target)
 
     if systemctl:
+        subprocess.run(
+            [systemctl, "--user", "daemon-reload"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
         active = subprocess.run(
             [systemctl, "--user", "is-active", "--quiet", "cahngge-voice-cover.service"],
             capture_output=True,
