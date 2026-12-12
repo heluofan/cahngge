@@ -117,14 +117,22 @@
           <video id="sourceVideoPreview" class="video-preview hidden" controls playsinline preload="metadata"></video>
 
           <div class="source-mode">
-            <div><b>音频类型</b><small>选择是否需要先分离人声</small></div>
+            <div><b>输入类型</b><small>完整歌曲 / 抖音视频不要勾选</small></div>
             <label class="toggle">
               <input id="vocalOnly" type="checkbox">
               <span class="toggle-track"></span>
-              <span class="toggle-text">已是纯人声</span>
+              <span class="toggle-text">我上传的已经是纯人声</span>
             </label>
           </div>
-          <div class="mode-hint" id="modeHint">上传完整歌曲或抖音视频均可：视频会先自动提取音轨，再由 Demucs 分离人声。</div>
+          <div class="source-mode">
+            <div><b>输出内容</b><small>先用纯人声检查转换质量</small></div>
+            <label class="toggle">
+              <input id="outputVocalOnly" type="checkbox" checked>
+              <span class="toggle-track"></span>
+              <span class="toggle-text">只输出转换后人声</span>
+            </label>
+          </div>
+          <div class="mode-hint" id="modeHint">完整歌曲/抖音视频保持「输入已经是纯人声」关闭；默认先分离人声并只输出转换后的人声，不混入伴奏。</div>
         </section>
       </div>
 
@@ -184,6 +192,11 @@
           <span data-stage="mixing">混音导出</span>
         </div>
         <details class="log-details"><summary>查看运行日志</summary><pre id="jobLogs">等待任务启动…</pre></details>
+        <div id="artifactPanel" class="artifact-panel hidden">
+          <div class="artifact-panel-title">中间音频检查</div>
+          <p>分别试听分离后的人声与转换后的人声。如果转换前已经有明显伴奏残留，问题在分离阶段；如果转换前干净、转换后变成电音，问题在 RVC 阶段。</p>
+          <div id="artifactList" class="artifact-list"></div>
+        </div>
       </section>
 
       <section id="resultPanel" class="panel result-panel hidden">
@@ -198,7 +211,7 @@
 
       <footer class="footer">
         <span>VOICE LAB · SELF-HOSTED AI AUDIO</span>
-        <span>RVC × Demucs · Remote GPU audio studio</span>
+        <span>RVC × BS-Roformer · Remote GPU audio studio</span>
       </footer>
     </section>
   </main>
