@@ -16,16 +16,17 @@ if [[ ! -d "$DEPLOY_ROOT" || ! -w "$DEPLOY_ROOT" ]]; then
 fi
 command -v curl >/dev/null 2>&1 || { echo "curl is required." >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required." >&2; exit 1; }
+PYTHON_BIN="$(command -v python3)"
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 
 curl -fsSL "$RAW_BASE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"
-python3 -m py_compile "$INSTALL_DIR/deployer_agent.py"
+"$PYTHON_BIN" -m py_compile "$INSTALL_DIR/deployer_agent.py"
 
 TOKEN_FILE="$CONFIG_DIR/token"
 if [[ ! -s "$TOKEN_FILE" ]]; then
-  python3 -c 'import secrets,sys; open(sys.argv[1],"w").write(secrets.token_urlsafe(48)+"\n")' "$TOKEN_FILE"
+  "$PYTHON_BIN" -c 'import secrets,sys; open(sys.argv[1],"w").write(secrets.token_urlsafe(48)+"\n")' "$TOKEN_FILE"
 fi
 chmod 600 "$TOKEN_FILE"
 
@@ -44,7 +45,7 @@ set -euo pipefail
 set -a
 source "$CONFIG_DIR/agent.env"
 set +a
-exec /usr/bin/python3 "$INSTALL_DIR/deployer_agent.py"
+exec "$PYTHON_BIN" "$INSTALL_DIR/deployer_agent.py"
 EOF
 chmod 700 "$INSTALL_DIR/run.sh"
 
@@ -68,16 +69,29 @@ WantedBy=default.target
 EOF
 
 STARTED=0
-if command -v systemctl >/dev/null 2>&1; then
+LINGER_ENABLED=0
+if command -v loginctl >/dev/null 2>&1; then
+  if loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q "Linger=yes"; then
+    LINGER_ENABLED=1
+  elif command -v sudo >/dev/null 2>&1 && sudo -n loginctl enable-linger "$USER" >/dev/null 2>&1; then
+    LINGER_ENABLED=1
+    echo "Enabled systemd user lingering for reboot persistence."
+  fi
+fi
+
+if [[ "$LINGER_ENABLED" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
   if systemctl --user daemon-reload >/dev/null 2>&1 &&
      systemctl --user enable --now cahngge-deployer.service >/dev/null 2>&1 &&
      systemctl --user is-active --quiet cahngge-deployer.service; then
     STARTED=1
-    echo "Deployment agent installed as a systemd user service."
+    echo "Deployment agent installed as a persistent systemd user service."
   fi
 fi
 
 if [[ "$STARTED" -ne 1 ]]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user stop cahngge-deployer.service >/dev/null 2>&1 || true
+  fi
   PID_FILE="$INSTALL_DIR/deployer.pid"
   if [[ -s "$PID_FILE" ]]; then
     OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
@@ -96,7 +110,14 @@ if [[ "$STARTED" -ne 1 ]]; then
     echo "Deployment agent failed to start. Check $INSTALL_DIR/deployer.log" >&2
     exit 1
   fi
-  echo "Deployment agent started in the background (systemd user manager unavailable)."
+  echo "Deployment agent started in the background (systemd lingering unavailable)."
+  if command -v crontab >/dev/null 2>&1; then
+    printf -v CRON_LINE '@reboot /bin/bash "%s/run.sh" >> "%s/deployer.log" 2>&1' "$INSTALL_DIR" "$INSTALL_DIR"
+    (crontab -l 2>/dev/null | grep -Fv "$INSTALL_DIR/run.sh" || true; echo "$CRON_LINE") | crontab -
+    echo "Added an @reboot entry; the agent will restore the last deployed app after a server reboot."
+  else
+    echo "NOTE: crontab is unavailable; this background agent will need to be started again after a reboot."
+  fi
 fi
 
 echo
