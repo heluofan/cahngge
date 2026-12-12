@@ -6,7 +6,7 @@ A self-hosted singing voice conversion web app. Upload a song, convert its vocal
 
 ## Pipeline
 
-1. **Reference profile (one-time):** upload 3–25 seconds of clean reference voice for a character you are authorized to use.
+1. **Character profile:** install the dedicated 若叶睦 RVC model (preferred), or upload a 3–25 second clean reference recording once to use the Seed-VC fallback.
 2. **Source upload:** upload a song. It may be a full mix or an already-isolated vocal.
 3. **Separation:** Demucs separates vocals and accompaniment for full-mix input.
 4. **Singing voice conversion:** when the dedicated 若叶睦 RVC v2 model and its runtime are installed, the app uses that model directly. Otherwise, it can use Seed-VC's 44.1 kHz F0-conditioned zero-shot singing model with a saved reference profile.
