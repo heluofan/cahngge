@@ -96,7 +96,7 @@ Start the protected API (the launcher loads the private `.env` file):
 bash scripts/start_server.sh
 ```
 
-The installer creates a random `API_TOKEN` in the ignored `.env` file and prints it once at the end. Copy that value; you will enter it in the browser's server settings. Keep `.env` private and never commit it.
+The installer creates a random `API_TOKEN` in the ignored `.env` file (mode 600) and does not print it. Keep `.env` private and never commit it. The one-click deployment agent returns the API token to the browser after the service passes its health check. For a manual-only deployment, read the token locally from `.env` and enter it in the browser.
 
 ### Expose the API through HTTPS
 
