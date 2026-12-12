@@ -66,7 +66,7 @@ async function refreshProfile() {
       if (profile && profile.rvc_model_ready && !profile.rvc_runtime_ready) {
         $("profileInstructionsText").textContent = "已检测到若叶睦 RVC 权重，但尚未安装 RVC 运行环境。请先在服务器执行 bash scripts/install_rvc.sh。";
       } else {
-        $("profileInstructionsText").textContent = "推荐安装若叶睦专属 RVC 模型；也可以上传 3–25 秒参考声音，使用 Seed-VC 备用方案。";
+        $("profileInstructionsText").textContent = "推荐先执行 bash scripts/install_rvc.sh 安装 RVC 运行环境，再在主环境运行 python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms 下载模型；也可以上传 3–25 秒参考声音使用 Seed-VC。";
       }
       $("referenceSetup").classList.remove("hidden");
     }
