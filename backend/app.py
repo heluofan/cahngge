@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -13,16 +14,28 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
 SEEDVC_DIR = Path(os.getenv("SEEDVC_DIR", str(ROOT / "third_party" / "seed-vc"))).resolve()
 DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).resolve()
+WORKSPACE_ROOT = Path(os.getenv("WORKSPACE_ROOT", str(DATA_DIR / "workspace"))).resolve()
+OUTPUTS_DIR = WORKSPACE_ROOT / "outputs"
 PROFILES_DIR = DATA_DIR / "profiles"
 JOBS_DIR = DATA_DIR / "jobs"
 TMP_DIR = DATA_DIR / "tmp"
+API_TOKEN = os.getenv("API_TOKEN", "").strip()
+CORS_ORIGINS = [
+    item.strip()
+    for item in os.getenv(
+        "CORS_ORIGINS",
+        "https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080",
+    ).split(",")
+    if item.strip()
+]
 
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "250"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
@@ -39,11 +52,42 @@ GPU_LOCK = threading.Semaphore(1)
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 
-for directory in (PROFILES_DIR, JOBS_DIR, TMP_DIR):
+for directory in (PROFILES_DIR, JOBS_DIR, TMP_DIR, WORKSPACE_ROOT, OUTPUTS_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="Anime Voice Cover Studio", version="0.1.0")
+app = FastAPI(
+    title="Anime Voice Cover Studio",
+    version="0.2.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.middleware("http")
+async def require_api_token(request, call_next):
+    if request.url.path.startswith("/api/") and request.method != "OPTIONS":
+        if not API_TOKEN:
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "服务器尚未配置 API_TOKEN。请运行 scripts/install.sh 并使用 scripts/start_server.sh 启动。"},
+            )
+        authorization = request.headers.get("authorization", "")
+        scheme, _, supplied = authorization.partition(" ")
+        if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, API_TOKEN):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "服务器密钥错误或已失效，请在服务器设置中重新连接。"},
+            )
+    return await call_next(request)
 
 
 def now_iso() -> str:
@@ -199,12 +243,86 @@ def get_gpu_info() -> dict[str, Any]:
         return {"cuda_available": False, "gpu_names": [], "error": str(exc)}
 
 
+def workspace_path(relative_path: str = ".") -> Path:
+    raw = (relative_path or ".").replace("\\", "/").strip()
+    candidate = Path(raw)
+    if candidate.is_absolute() or any(part == ".." for part in candidate.parts):
+        raise HTTPException(status_code=400, detail="目录只能在服务器工作区内选择。")
+    target = (WORKSPACE_ROOT / candidate).resolve()
+    try:
+        target.relative_to(WORKSPACE_ROOT)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="不能访问工作区以外的服务器目录。") from exc
+    return target
+
+
+def workspace_relative(path: Path) -> str:
+    relative = path.relative_to(WORKSPACE_ROOT)
+    return relative.as_posix() if relative.parts else "."
+
+
+def list_workspace_folders(relative_path: str = ".") -> dict[str, Any]:
+    current = workspace_path(relative_path)
+    if not current.exists() or not current.is_dir():
+        raise HTTPException(status_code=404, detail="服务器目录不存在。")
+    folders = []
+    for child in sorted(current.iterdir(), key=lambda item: item.name.lower()):
+        try:
+            resolved = child.resolve()
+            resolved.relative_to(WORKSPACE_ROOT)
+        except (OSError, ValueError):
+            continue
+        if child.is_dir():
+            folders.append({
+                "name": child.name,
+                "path": workspace_relative(resolved),
+            })
+    relative = workspace_relative(current)
+    parent = workspace_relative(current.parent) if current != WORKSPACE_ROOT else None
+    return {
+        "workspace_label": WORKSPACE_ROOT.name,
+        "current": relative,
+        "parent": parent,
+        "directories": folders,
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     page = FRONTEND_DIR / "index.html"
     if not page.is_file():
         raise HTTPException(status_code=500, detail="前端文件不存在。")
-    return HTMLResponse(page.read_text(encoding="utf-8"))
+    html = page.read_text(encoding="utf-8")
+    html = html.replace('href="./style.css"', 'href="/static/style.css"')
+    html = html.replace('src="./app.js"', 'src="/static/app.js"')
+    return HTMLResponse(html)
+
+
+@app.get("/api/storage/browse")
+def browse_workspace(path: str = ".") -> dict[str, Any]:
+    return list_workspace_folders(path)
+
+
+@app.post("/api/storage/mkdir")
+def create_workspace_folder(payload: dict[str, str]) -> dict[str, Any]:
+    name = (payload.get("name") or "").strip()
+    parent = payload.get("parent") or "."
+    if (
+        not name
+        or name in {".", ".."}
+        or len(name) > 64
+        or not re.fullmatch(r"[0-9A-Za-z一-龥ぁ-んァ-ン _.-]+", name)
+    ):
+        raise HTTPException(status_code=400, detail="文件夹名称不合法。")
+    parent_path = workspace_path(parent)
+    if not parent_path.exists() or not parent_path.is_dir():
+        raise HTTPException(status_code=404, detail="父目录不存在。")
+    destination = workspace_path(workspace_relative(parent_path) + "/" + name)
+    try:
+        destination.mkdir(exist_ok=False)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail="同名文件夹已经存在。") from exc
+    return list_workspace_folders(workspace_relative(parent_path))
 
 
 @app.get("/api/health")
@@ -219,6 +337,8 @@ def health() -> dict[str, Any]:
         "profile_engine": profile_engine(),
         "profile_ready": profile_ready(),
         "profile_name": PROFILE_NAME,
+        "workspace_label": WORKSPACE_ROOT.name,
+        "token_configured": bool(API_TOKEN),
         **get_gpu_info(),
     }
 
@@ -319,6 +439,7 @@ async def create_conversion(
     pitch_shift: int = Form(0),
     diffusion_steps: int = Form(40),
     output_format: str = Form("mp3"),
+    output_dir: str = Form("outputs"),
     rights_confirmed: bool = Form(False),
 ) -> dict[str, Any]:
     if profile_id != PROFILE_ID:
@@ -338,6 +459,9 @@ async def create_conversion(
         raise HTTPException(status_code=400, detail="扩散步数范围为 20 到 60。")
     if output_format not in {"wav", "mp3"}:
         raise HTTPException(status_code=400, detail="输出格式仅支持 WAV 或 MP3。")
+    destination_dir = workspace_path(output_dir)
+    if not destination_dir.exists() or not destination_dir.is_dir():
+        raise HTTPException(status_code=400, detail="请选择服务器工作区中已经存在的输出文件夹。")
     if engine == "seedvc" and not (SEEDVC_DIR / "inference.py").is_file():
         raise HTTPException(
             status_code=503,
@@ -383,6 +507,7 @@ async def create_conversion(
         job_id,
         source_path,
         profile_reference(),
+        destination_dir,
         engine,
         source_is_vocal,
         pitch_shift,
@@ -397,6 +522,7 @@ def process_job(
     job_id: str,
     source_path: Path,
     reference_path: Path,
+    destination_dir: Path,
     engine: str,
     source_is_vocal: bool,
     pitch_shift: int,
@@ -576,15 +702,22 @@ def process_job(
             else:
                 final_output = wav_output
 
+            destination_dir.mkdir(parents=True, exist_ok=True)
+            saved_output = destination_dir / (
+                f"{display_name}_wakaba-mutsumi_{job_id[:8]}.{output_format}"
+            )
+            shutil.copy2(final_output, saved_output)
+
             update_job(
                 job_id,
                 status="completed",
                 stage="completed",
                 progress=100,
-                message="翻唱生成完成，可以试听和下载。",
-                output_path=str(final_output),
+                message=f"翻唱生成完成，已保存到服务器工作区/{workspace_relative(destination_dir)}。",
+                output_path=str(saved_output),
                 output_format=output_format,
                 download_url=f"/api/jobs/{job_id}/download",
+                saved_path=workspace_relative(saved_output),
             )
     except Exception as exc:
         add_log(job_id, f"ERROR: {exc}")
