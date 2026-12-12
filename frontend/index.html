@@ -129,11 +129,11 @@
           <div><h3>转换参数</h3><p>先用推荐值，之后可根据试听结果微调</p></div>
         </div>
         <div class="settings-grid">
-          <div class="setting">
+          <div class="setting" id="stepsSetting">
             <div class="setting-label"><span>扩散步数</span><b id="stepsValue">40</b></div>
             <input id="stepsRange" type="range" min="20" max="60" step="5" value="40">
             <div class="range-labels"><span>20 · 更快</span><span>60 · 更精细</span></div>
-            <p>越高通常越慢，建议先使用 40。</p>
+            <p id="stepsDescription">越高通常越慢，建议先使用 40。</p>
           </div>
           <div class="setting">
             <div class="setting-label"><span>音高调整</span><b id="pitchValue">0 半音</b></div>
