@@ -331,7 +331,7 @@ async def create_conversion(
             raise HTTPException(status_code=503, detail="Seed-VC 尚未安装。请在服务器执行 bash scripts/install.sh。")
         raise HTTPException(status_code=400, detail="请先安装若叶睦 RVC 模型，或上传一次参考音频启用 Seed-VC 备用引擎。")
     if not rights_confirmed:
-        raise HTTPException(status_code=400, detail="请确认你有权使用上传的歌曲和参考音频。")
+        raise HTTPException(status_code=400, detail="请确认你有权使用上传的歌曲及当前选择的角色音色资源。")
     if pitch_shift < -12 or pitch_shift > 12:
         raise HTTPException(status_code=400, detail="音高调整范围为 -12 到 +12 半音。")
     if diffusion_steps < 20 or diffusion_steps > 60:
