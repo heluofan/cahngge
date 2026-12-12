@@ -51,6 +51,11 @@ class ForwardHandler(socketserver.BaseRequestHandler):
                 destination.sendall(data)
         except (OSError, EOFError, paramiko.SSHException):
             pass
+        finally:
+            try:
+                destination.close()
+            except Exception:
+                pass
 
     def handle(self) -> None:
         transport = self.server.transport
