@@ -746,12 +746,24 @@ def process_job(
                 )
 
             vocal_gain_db = calculate_vocal_gain_db(source_vocal_levels, converted_vocal_levels)
+            instrumental_note = (
+                f"伴奏均值 {instrumental_levels['mean_db']:.1f}dB；"
+                if instrumental_levels is not None else "纯人声输入；"
+            )
             add_log(
                 job_id,
                 f"[人声混音] 原始人声均值 {source_vocal_levels['mean_db']:.1f}dB，"
                 f"转换人声均值 {converted_vocal_levels['mean_db']:.1f}dB，"
-                f"自动补偿 {vocal_gain_db:+.1f}dB；伴奏启用人声侧链闪避。",
+                f"{instrumental_note}自动补偿 {vocal_gain_db:+.1f}dB；"
+                "伴奏启用人声侧链闪避。",
             )
+            requested_gain_db = source_vocal_levels["mean_db"] + 3.0 - converted_vocal_levels["mean_db"]
+            if requested_gain_db > 12.0:
+                add_log(
+                    job_id,
+                    "[混音警告] 人声需要超过 12dB 的增益补偿，已限制增益以避免放大转换噪声；"
+                    "请重点检查 RVC/Seed-VC 转换输出。",
+                )
 
             update_job(
                 job_id,
