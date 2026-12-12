@@ -663,6 +663,7 @@ def process_job(
     display_name: str,
 ) -> None:
     job_dir = JOBS_DIR / job_id
+    artifact_paths: dict[str, str] = {}
     try:
         with GPU_LOCK:
             update_job(
@@ -712,6 +713,8 @@ def process_job(
                 )
                 source_path = extracted_audio
 
+            instrumental_path = None
+            instrumental_levels = None
             if source_is_vocal:
                 vocal_path = job_dir / "source-vocal.wav"
                 run_command(
@@ -723,40 +726,103 @@ def process_job(
                     ],
                     stage="preparing",
                 )
-                instrumental_path = None
+                add_log(
+                    job_id,
+                    "[输入模式] 用户声明上传内容已经是纯人声；完整歌曲/抖音视频不能勾选此项。",
+                )
+                source_vocal_levels = assert_audio_present(job_id, "输入纯人声", vocal_path)
             else:
                 update_job(
                     job_id,
                     stage="separating",
                     progress=18,
-                    message="Demucs 正在分离人声和伴奏。",
+                    message=(
+                        "PyMSS BS-Roformer 正在提取人声。"
+                        if engine == "rvc"
+                        else "Demucs 正在分离人声和伴奏。"
+                    ),
                 )
                 separation_dir = job_dir / "separated"
-                run_command(
-                    job_id,
-                    [
-                        sys.executable, "-m", "demucs",
-                        "--two-stems=vocals",
-                        "-n", DEMUCS_MODEL,
-                        "--device", device,
-                        "--shifts", "1",
-                        "-o", str(separation_dir),
-                        str(source_path),
-                    ],
-                    stage="separating",
-                )
-                vocal_candidates = list(separation_dir.rglob("vocals.wav"))
-                instrumental_candidates = list(separation_dir.rglob("no_vocals.wav"))
-                if not vocal_candidates or not instrumental_candidates:
-                    raise RuntimeError("Demucs 没有生成预期的人声/伴奏文件。")
-                vocal_path = vocal_candidates[0]
-                instrumental_path = instrumental_candidates[0]
-                source_vocal_levels = assert_audio_present(job_id, "Demucs 分离人声", vocal_path)
-                instrumental_levels = log_audio_diagnostics(job_id, "Demucs 分离伴奏", instrumental_path)
+                if engine == "rvc":
+                    # The Mutsumi model card points to the Pallas-compatible RVC
+                    # runtime. Its pinned checkout includes the PyMSS/MSST backend.
+                    run_command(
+                        job_id,
+                        [
+                            str(RVC_PYTHON), "-m", "tools.pymss.cli", "infer",
+                            PYMSS_VOCAL_MODEL,
+                            "--input", str(source_path),
+                            "--output", str(separation_dir),
+                            "--model-dir", str(PYMSS_MODEL_DIR),
+                            "--device", device,
+                            "--format", "wav",
+                            "--save-as-folder",
+                            "--source", "hf-mirror",
+                        ],
+                        cwd=RVC_DIR,
+                        stage="separating",
+                    )
+                    separated_files = list(separation_dir.rglob("*.wav"))
+                    vocal_candidates = [
+                        path for path in separated_files
+                        if path.stem.lower() == "vocals"
+                        or path.stem.lower().endswith("_vocals")
+                    ]
+                    instrumental_candidates = [
+                        path for path in separated_files
+                        if path.stem.lower() == "instrumental"
+                        or path.stem.lower().endswith("_instrumental")
+                        or path.stem.lower().endswith("_no_vocals")
+                    ]
+                    if not vocal_candidates:
+                        produced = ", ".join(path.name for path in separated_files[:12]) or "没有 WAV 输出"
+                        raise RuntimeError(
+                            "PyMSS BS-Roformer 没有生成可识别的人声文件。输出："
+                            + produced
+                        )
+                    vocal_path = max(vocal_candidates, key=lambda path: path.stat().st_size)
+                    if instrumental_candidates:
+                        instrumental_path = max(
+                            instrumental_candidates, key=lambda path: path.stat().st_size
+                        )
+                    add_log(
+                        job_id,
+                        f"[人声分离] 使用 PyMSS BS-Roformer：{PYMSS_VOCAL_MODEL}；"
+                        f"人声文件={vocal_path.name}；"
+                        f"伴奏文件={instrumental_path.name if instrumental_path else '未生成'}。",
+                    )
+                else:
+                    run_command(
+                        job_id,
+                        [
+                            sys.executable, "-m", "demucs",
+                            "--two-stems=vocals",
+                            "-n", DEMUCS_MODEL,
+                            "--device", device,
+                            "--shifts", "1",
+                            "-o", str(separation_dir),
+                            str(source_path),
+                        ],
+                        stage="separating",
+                    )
+                    vocal_candidates = list(separation_dir.rglob("vocals.wav"))
+                    instrumental_candidates = list(separation_dir.rglob("no_vocals.wav"))
+                    if not vocal_candidates:
+                        raise RuntimeError("Demucs 没有生成预期的人声文件。")
+                    vocal_path = vocal_candidates[0]
+                    instrumental_path = instrumental_candidates[0] if instrumental_candidates else None
 
-            if source_is_vocal:
-                instrumental_levels = None
-                source_vocal_levels = assert_audio_present(job_id, "输入纯人声", vocal_path)
+                source_vocal_levels = assert_audio_present(
+                    job_id, "分离后人声", vocal_path
+                )
+
+            if instrumental_path is not None:
+                instrumental_levels = log_audio_diagnostics(
+                    job_id, "分离后伴奏", instrumental_path
+                )
+                artifact_paths["instrumental"] = str(instrumental_path)
+            artifact_paths["source_vocal"] = str(vocal_path)
+            update_job(job_id, artifact_paths=artifact_paths)
             source_vocal_duration = probe_duration(vocal_path)
 
             update_job(
@@ -771,20 +837,17 @@ def process_job(
                     job_id,
                     [
                         str(RVC_PYTHON),
-                        str(RVC_DIR / "infer" / "cli.py"),
+                        str(ROOT / "scripts" / "infer_mutsumi_rvc.py"),
                         "--model", str(RVC_MODEL),
+                        "--index", str(RVC_INDEX),
                         "--input", str(vocal_path),
                         "--output", str(converted_vocal),
+                        "--speaker-id", "0",
                         "--pitch", str(pitch_shift),
                         "--f0-method", "rmvpe",
-                        "--index", str(RVC_INDEX),
-                        "--index-rate", "0.75",
-                        # 0.25 是 RVC 常用的输入音量包络保留比例，避免转换人声
-                        # 比 Demucs 原始人声小很多，最终被原伴奏掩盖。
+                        "--index-rate", "0.55",
                         "--rms-mix-rate", "0.25",
-                        "--protect", "0.33",
-                        "--format", "wav",
-                        "--overwrite",
+                        "--protect", "0.40",
                     ],
                     cwd=RVC_DIR,
                     stage="converting",
@@ -792,6 +855,11 @@ def process_job(
                 if not converted_vocal.is_file():
                     raise RuntimeError("RVC 没有生成 WAV 输出文件。")
                 converted_vocal_levels = assert_audio_present(job_id, "RVC 转换人声", converted_vocal)
+                add_log(
+                    job_id,
+                    "[RVC 配置] 使用模型配套的 Pallas 推理入口；"
+                    "RVC v2 / 40 kHz / RMVPE / index=0.55 / protect=0.40 / RMS=0.25。",
+                )
             else:
                 converted_dir = job_dir / "converted"
                 run_command(
@@ -821,6 +889,8 @@ def process_job(
                 converted_vocal = converted_candidates[-1]
                 converted_vocal_levels = assert_audio_present(job_id, "Seed-VC 转换人声", converted_vocal)
 
+            artifact_paths["converted_vocal"] = str(converted_vocal)
+            update_job(job_id, artifact_paths=artifact_paths)
             converted_duration = probe_duration(converted_vocal)
             duration_tolerance = max(1.5, source_vocal_duration * 0.015)
             if abs(converted_duration - source_vocal_duration) > duration_tolerance:
@@ -831,7 +901,9 @@ def process_job(
                 )
 
             vocal_gain_db = calculate_vocal_gain_db(
-                source_vocal_levels, converted_vocal_levels, instrumental_levels
+                source_vocal_levels,
+                converted_vocal_levels,
+                instrumental_levels if not output_vocal_only else None,
             )
             instrumental_note = (
                 f"伴奏均值 {instrumental_levels['mean_db']:.1f}dB；"
@@ -844,27 +916,33 @@ def process_job(
                 f"{instrumental_note}自动补偿 {vocal_gain_db:+.1f}dB；"
                 "伴奏启用人声侧链闪避。",
             )
-            target_vocal_mean_db = source_vocal_levels["mean_db"] + 3.0
-            if instrumental_levels is not None:
-                target_vocal_mean_db = max(
-                    target_vocal_mean_db, instrumental_levels["mean_db"] - 8.0
-                )
-            requested_gain_db = target_vocal_mean_db - converted_vocal_levels["mean_db"]
-            if requested_gain_db > 12.0:
+            requested_gain_db = source_vocal_levels["mean_db"] - converted_vocal_levels["mean_db"]
+            if abs(requested_gain_db) > 6.0:
                 add_log(
                     job_id,
-                    "[混音警告] 人声需要超过 12dB 的增益补偿，已限制增益以避免放大转换噪声；"
-                    "请重点检查 RVC/Seed-VC 转换输出。",
+                    "[电平警告] 转换后人声与输入人声相差超过 6dB；"
+                    "仅进行有限电平修正，不会用大幅增益掩盖转换伪影。",
+                )
+            if output_vocal_only:
+                add_log(job_id, "[输出模式] 仅输出转换后人声，不混入原伴奏。")
+            elif instrumental_path is None:
+                add_log(
+                    job_id,
+                    "[输出模式] 没有可用伴奏轨，因此本次只能输出转换后人声。",
                 )
 
             update_job(
                 job_id,
                 stage="mixing",
                 progress=85,
-                message="正在与原伴奏混音并导出。",
+                message=(
+                    "正在导出纯人声成品。"
+                    if output_vocal_only or instrumental_path is None
+                    else "正在与原伴奏混音并导出。"
+                ),
             )
             wav_output = job_dir / "cover.wav"
-            if instrumental_path is not None:
+            if instrumental_path is not None and not output_vocal_only:
                 mix_filter = (
                     "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[inst];"
                     f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
@@ -902,7 +980,7 @@ def process_job(
                             f"volume={vocal_gain_db:.1f}dB,"
                             f"apad=whole_dur={source_vocal_duration:.3f},"
                             f"atrim=duration={source_vocal_duration:.3f},"
-                            "alimiter=limit=0.95,loudnorm=I=-16:TP=-1.5:LRA=11"
+                            "alimiter=limit=0.95"
                         ),
                         "-ar", "44100", "-ac", "2",
                         "-t", f"{source_vocal_duration:.3f}",
@@ -912,7 +990,11 @@ def process_job(
                     stage="mixing",
                 )
 
-            assert_audio_present(job_id, "最终混音", wav_output)
+            assert_audio_present(
+                job_id,
+                "纯人声成品" if output_vocal_only or instrumental_path is None else "最终混音",
+                wav_output,
+            )
 
             if output_format == "mp3":
                 final_output = job_dir / "cover.mp3"
@@ -944,6 +1026,8 @@ def process_job(
                 message=f"翻唱生成完成，已保存到服务器工作区/{workspace_relative(destination_dir)}。",
                 output_path=str(saved_output),
                 output_format=output_format,
+                output_mode="vocal_only" if output_vocal_only or instrumental_path is None else "vocal_plus_instrumental",
+                artifact_paths=artifact_paths,
                 download_url=f"/api/jobs/{job_id}/download",
                 saved_path=workspace_relative(saved_output),
             )
@@ -956,6 +1040,7 @@ def process_job(
             progress=0,
             message="生成失败，请检查任务日志。",
             error=str(exc),
+            artifact_paths=artifact_paths,
         )
 
 
