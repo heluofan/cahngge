@@ -668,7 +668,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "agent_version": AGENT_VERSION,
                     "deploy_root": str(DEPLOY_ROOT),
-                    "default_gpu_id": 2,
+                    "default_gpu_id": last_gpu_id,
                     "gpu_devices": get_gpu_devices(),
                     "app_port": APP_PORT,
                     "api_token": api_token,
