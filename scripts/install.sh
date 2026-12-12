@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
   if command -v apt-get >/dev/null 2>&1; then
     SUDO=""
-    if [[ "\${EUID}" -ne 0 ]]; then SUDO="sudo"; fi
+    if [[ "${EUID}" -ne 0 ]]; then SUDO="sudo"; fi
     $SUDO apt-get update
     $SUDO apt-get install -y ffmpeg git build-essential libsndfile1
   else
@@ -16,7 +16,7 @@ if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
   fi
 fi
 
-PYTHON_BIN="\${PYTHON_BIN:-}"
+PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
   for candidate in python3.10 python3.11 python3.12 python3; do
     if command -v "$candidate" >/dev/null 2>&1; then
@@ -41,14 +41,14 @@ fi
 source .venv/bin/activate
 python -m pip install --upgrade pip setuptools wheel
 
-TORCH_INDEX_URL="\${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}"
-TORCH_VERSION="\${TORCH_VERSION:-2.7.1}"
-VISION_VERSION="\${VISION_VERSION:-0.22.1}"
+TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}"
+TORCH_VERSION="${TORCH_VERSION:-2.7.1}"
+VISION_VERSION="${VISION_VERSION:-0.22.1}"
 
 python -m pip install \
-  "torch==\${TORCH_VERSION}" \
-  "torchvision==\${VISION_VERSION}" \
-  "torchaudio==\${TORCH_VERSION}" \
+  "torch==${TORCH_VERSION}" \
+  "torchvision==${VISION_VERSION}" \
+  "torchaudio==${TORCH_VERSION}" \
   --index-url "$TORCH_INDEX_URL"
 
 python -m pip install -r requirements.txt
