@@ -21,7 +21,7 @@ Linux GPU 服务器
           │
           ▼
   物理 GPU 2（默认，可在网页切换）
-  Demucs → RVC / Seed-VC → 混音 → 输出文件
+  PyMSS BS-Roformer / Demucs → Pallas-compatible RVC / Seed-VC → 人声输出或混音
 ```
 
 - 本机控制台只监听 `127.0.0.1:8765`。
@@ -121,10 +121,12 @@ SSH 连接成功后，网页会自动：
 部署成功后，网页会自动连接服务器翻唱 API。之后日常使用只需要：
 
 1. 上传歌曲音频，或直接上传抖音下载的 MP4 / MOV / MKV / WEBM 视频。
-2. 视频由服务器 FFmpeg 自动提取音轨；网页可先预览原视频。
-3. 选择完整歌曲，或在上传内容确实只有人声时勾选纯人声模式。
-4. 点击 **若叶睦翻唱**，服务器按需执行 Demucs 人声分离、音色转换和导出。
-5. 在网页试听并下载 WAV / MP3。
+2. 视频由服务器 FFmpeg 自动提取音轨。
+3. **完整歌曲/视频保持「我上传的已经是纯人声」关闭。** 只有你已经拿到 vocals.wav 这类纯人声文件时才勾选。
+4. 默认启用 PyMSS BS-Roformer 提取人声，再用与若叶睦模型匹配的 Pallas RVC 推理入口转换。
+5. 默认「只输出转换后人声」开启，不会把伴奏混回去；想要完整翻唱再关闭该选项。
+6. 任务页可分别试听/下载「分离后原始人声」和「RVC 转换后人声」，用来判断伪影出现在分离阶段还是转换阶段。
+7. 在网页试听并下载 WAV / MP3。
 
 视频支持 MP4、MOV、M4V、MKV、WEBM、AVI；仍受 250 MB 上传大小和 15 分钟媒体时长限制。没有音轨的视频会在提交时被拒绝。
 
@@ -132,12 +134,14 @@ SSH 连接成功后，网页会自动：
 
 ## 五、音色引擎和模型说明
 
-### 首选：若叶睦 RVC v2 40 kHz
+### 首选：若叶睦 RVC v2 40 kHz（Pallas 兼容推理）
 
 项目可选安装社区提供的若叶睦 RVC 模型：
 
 - 模型卡：https://huggingface.co/TogetsuDo/mutsumi-rvc
 - 上游运行时：https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI
+- 模型卡指定的运行方案：Pallas-Bot-AI 的 RVC 推理封装。安装脚本固定到该项目使用的 RVC 子模块提交 `4338f12c3c28c80b3ac015e2d0df66c41592746d`，并通过 `scripts/infer_mutsumi_rvc.py` 检查 v2 / 40 kHz / F0 元数据与 768 维匹配索引。
+- 推理参数采用该模型配套封装的起始值：RMVPE、index rate 0.55、protect 0.40、RMS mix 0.25。
 
 该模型是非官方社区训练产物。模型卡标注 `license=other`，没有提供标准许可条款，并声明未获角色、演员、作品或相关团体授权或认可。部署界面要求用户先阅读说明并确认使用条件。请自行核实模型、角色声音、歌曲和录音的授权及适用法律，不要将模型的可下载性视为商业使用许可。
 
@@ -148,6 +152,7 @@ SSH 连接成功后，网页会自动：
 - Seed-VC：https://github.com/Plachtaa/seed-vc
 - Seed-VC 模型：https://huggingface.co/Plachta/Seed-VC
 - Demucs：https://github.com/facebookresearch/demucs
+- PyMSS / MSST：随固定 RVC runtime 提供；默认使用 `model_bs_roformer_ep_368_sdr_12.9628.ckpt` 提取人声，模型首次使用时自动下载到 `data/models/pymss`。
 
 本项目不在 Git 仓库中打包角色专属权重或参考录音。
 
