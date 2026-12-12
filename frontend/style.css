@@ -275,3 +275,5 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
   .folder-select-row .button { width: 100%; }
   .output-location-row { align-items: flex-start; }
 }
+
+.saved-output-path { margin: 0 0 8px; color: #9be4d0; font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
