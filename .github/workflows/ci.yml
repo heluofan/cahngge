@@ -1,5 +1,7 @@
 name: Basic validation
 
+# Includes CPU-only unit tests for the audio pipeline; GPU audio quality needs a server-side listen test.
+
 on:
   push:
     branches: [main]
