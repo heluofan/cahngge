@@ -6,6 +6,7 @@ let sourcePreviewUrl = null;
 let referencePreviewUrl = null;
 let pollTimer = null;
 let profileReady = false;
+let profileEngine = null;
 
 function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
@@ -27,14 +28,17 @@ async function refreshHealth() {
     const response = await fetch("/api/health");
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "服务不可用");
-    if (!data.seedvc_installed) {
-      setHealth(false, "请先安装 Seed-VC");
+    const hasRuntime = Boolean(data.seedvc_installed || data.rvc_installed);
+    if (!hasRuntime) {
+      setHealth(false, "请先安装推理引擎");
     } else if (!data.ffmpeg || !data.ffprobe) {
       setHealth(false, "缺少 FFmpeg");
     } else if (!data.cuda_available) {
       setHealth(false, "CPU 模式 · 推理较慢");
+    } else if (data.profile_engine === "rvc") {
+      setHealth(true, "若叶睦 RVC GPU 已就绪");
     } else {
-      setHealth(true, "GPU 引擎已就绪");
+      setHealth(true, "GPU 推理引擎已就绪");
     }
   } catch (error) {
     setHealth(false, "无法连接后端");
@@ -46,13 +50,31 @@ async function refreshProfile() {
     const data = await response.json();
     const profile = (data.profiles || []).find((item) => item.id === "wakaba-mutsumi");
     profileReady = Boolean(profile && profile.ready);
+    profileEngine = profile ? profile.engine : null;
     $("profileBadge").classList.toggle("ready", profileReady);
     $("profileBadge").classList.toggle("pending", !profileReady);
-    $("profileBadge").innerHTML = profileReady ? "<i></i> 音色已配置" : "<i></i> 等待参考音频";
-    $("saveProfileBtn").textContent = profileReady ? "更新角色音色" : "保存角色音色";
+    if (profileEngine === "rvc") {
+      $("profileBadge").innerHTML = "<i></i> 若叶睦 RVC 模型已就绪";
+      $("profileInstructionsText").textContent = "专属 RVC 模型已安装。现在只需上传歌曲即可直接转换，无需再上传参考音频。";
+      $("referenceSetup").classList.add("hidden");
+    } else if (profileEngine === "seedvc") {
+      $("profileBadge").innerHTML = "<i></i> Seed-VC 参考音色已配置";
+      $("profileInstructionsText").textContent = "当前使用 Seed-VC 参考音色模式。参考声音已保存，之后只需上传歌曲。";
+      $("referenceSetup").classList.remove("hidden");
+    } else {
+      $("profileBadge").innerHTML = "<i></i> 等待配置角色模型";
+      if (profile && profile.rvc_model_ready && !profile.rvc_runtime_ready) {
+        $("profileInstructionsText").textContent = "已检测到若叶睦 RVC 权重，但尚未安装 RVC 运行环境。请先在服务器执行 bash scripts/install_rvc.sh。";
+      } else {
+        $("profileInstructionsText").textContent = "推荐安装若叶睦专属 RVC 模型；也可以上传 3–25 秒参考声音，使用 Seed-VC 备用方案。";
+      }
+      $("referenceSetup").classList.remove("hidden");
+    }
+    $("saveProfileBtn").textContent = profileEngine === "seedvc" ? "更新参考音色" : "保存参考音色";
     updateConvertButton();
   } catch (error) {
     profileReady = false;
+    profileEngine = null;
     updateConvertButton();
   }
 }
