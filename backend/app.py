@@ -30,6 +30,10 @@ MAX_AUDIO_MINUTES = int(os.getenv("MAX_AUDIO_MINUTES", "15"))
 DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
 PROFILE_ID = "wakaba-mutsumi"
 PROFILE_NAME = "若叶睦"
+RVC_DIR = Path(os.getenv("RVC_DIR", str(ROOT / "third_party" / "rvc"))).resolve()
+RVC_PYTHON = Path(os.getenv("RVC_PYTHON", str(ROOT / ".venv-rvc" / "bin" / "python"))).resolve()
+RVC_MODEL = Path(os.getenv("MUTSUMI_RVC_MODEL", str(DATA_DIR / "models" / PROFILE_ID / "mutsumi.pth"))).resolve()
+RVC_INDEX = Path(os.getenv("MUTSUMI_RVC_INDEX", str(DATA_DIR / "models" / PROFILE_ID / "added_IVF345_Flat_nprobe_1_mutsumi_v2.index"))).resolve()
 ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
 GPU_LOCK = threading.Semaphore(1)
 JOBS: dict[str, dict[str, Any]] = {}
@@ -157,8 +161,24 @@ def profile_reference() -> Path:
     return PROFILES_DIR / PROFILE_ID / "reference.wav"
 
 
+def rvc_model_ready() -> bool:
+    return RVC_MODEL.is_file() and RVC_INDEX.is_file()
+
+
+def rvc_runtime_ready() -> bool:
+    return (RVC_DIR / "infer" / "cli.py").is_file() and RVC_PYTHON.is_file()
+
+
+def profile_engine() -> str | None:
+    if rvc_model_ready() and rvc_runtime_ready():
+        return "rvc"
+    if profile_reference().is_file() and (SEEDVC_DIR / "inference.py").is_file():
+        return "seedvc"
+    return None
+
+
 def profile_ready() -> bool:
-    return profile_reference().is_file()
+    return profile_engine() is not None
 
 
 def get_gpu_info() -> dict[str, Any]:
@@ -194,6 +214,9 @@ def health() -> dict[str, Any]:
         "ffmpeg": shutil.which("ffmpeg") is not None,
         "ffprobe": shutil.which("ffprobe") is not None,
         "seedvc_installed": (SEEDVC_DIR / "inference.py").is_file(),
+        "rvc_installed": rvc_runtime_ready(),
+        "rvc_model_ready": rvc_model_ready(),
+        "profile_engine": profile_engine(),
         "profile_ready": profile_ready(),
         "profile_name": PROFILE_NAME,
         **get_gpu_info(),
@@ -202,12 +225,18 @@ def health() -> dict[str, Any]:
 
 @app.get("/api/profiles")
 def list_profiles() -> dict[str, Any]:
+    engine = profile_engine()
     return {
         "profiles": [{
             "id": PROFILE_ID,
             "name": PROFILE_NAME,
-            "ready": profile_ready(),
-            "reference_url": f"/api/profiles/{PROFILE_ID}/reference" if profile_ready() else None,
+            "ready": engine is not None,
+            "engine": engine,
+            "rvc_model_ready": rvc_model_ready(),
+            "rvc_runtime_ready": rvc_runtime_ready(),
+            "reference_ready": profile_reference().is_file(),
+            "needs_reference": engine != "rvc",
+            "reference_url": f"/api/profiles/{PROFILE_ID}/reference" if profile_reference().is_file() else None,
         }]
     }
 
@@ -294,8 +323,13 @@ async def create_conversion(
 ) -> dict[str, Any]:
     if profile_id != PROFILE_ID:
         raise HTTPException(status_code=400, detail="未知角色档案。")
-    if not profile_ready():
-        raise HTTPException(status_code=400, detail="请先在角色音色管理中上传参考音频。")
+    engine = profile_engine()
+    if engine is None:
+        if rvc_model_ready() and not rvc_runtime_ready():
+            raise HTTPException(status_code=503, detail="已找到若叶睦 RVC 模型，但 RVC 运行环境尚未安装。请执行 bash scripts/install_rvc.sh。")
+        if not (SEEDVC_DIR / "inference.py").is_file():
+            raise HTTPException(status_code=503, detail="Seed-VC 尚未安装。请在服务器执行 bash scripts/install.sh。")
+        raise HTTPException(status_code=400, detail="请先安装若叶睦 RVC 模型，或上传一次参考音频启用 Seed-VC 备用引擎。")
     if not rights_confirmed:
         raise HTTPException(status_code=400, detail="请确认你有权使用上传的歌曲和参考音频。")
     if pitch_shift < -12 or pitch_shift > 12:
@@ -349,6 +383,7 @@ async def create_conversion(
         job_id,
         source_path,
         profile_reference(),
+        engine,
         source_is_vocal,
         pitch_shift,
         diffusion_steps,
@@ -362,6 +397,7 @@ def process_job(
     job_id: str,
     source_path: Path,
     reference_path: Path,
+    engine: str,
     source_is_vocal: bool,
     pitch_shift: int,
     diffusion_steps: int,
@@ -378,8 +414,10 @@ def process_job(
                 progress=5,
                 message="正在准备音频。",
             )
-            if not reference_path.is_file():
-                raise RuntimeError("角色参考音频不存在，请重新上传角色音色。")
+            if engine == "seedvc" and not reference_path.is_file():
+                raise RuntimeError("Seed-VC 角色参考音频不存在，请重新上传角色音色。")
+            if engine == "rvc" and not (rvc_model_ready() and rvc_runtime_ready()):
+                raise RuntimeError("若叶睦 RVC 模型或运行环境缺失，请重新安装。")
 
             gpu = get_gpu_info()
             device = "cuda" if gpu.get("cuda_available") else "cpu"
@@ -431,32 +469,57 @@ def process_job(
                 progress=42,
                 message="Seed-VC 正在转换歌声音色。",
             )
-            converted_dir = job_dir / "converted"
-            run_command(
-                job_id,
-                [
-                    sys.executable,
-                    str(SEEDVC_DIR / "inference.py"),
-                    "--source", str(vocal_path),
-                    "--target", str(reference_path),
-                    "--output", str(converted_dir),
-                    "--diffusion-steps", str(diffusion_steps),
-                    "--length-adjust", "1.0",
-                    "--inference-cfg-rate", "0.7",
-                    "--f0-condition", "True",
-                    "--auto-f0-adjust", "False",
-                    "--semi-tone-shift", str(pitch_shift),
-                    "--fp16", fp16,
-                ],
-                cwd=SEEDVC_DIR,
-                stage="converting",
-            )
-            converted_candidates = sorted(
-                converted_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime
-            )
-            if not converted_candidates:
-                raise RuntimeError("Seed-VC 没有生成 WAV 输出文件。")
-            converted_vocal = converted_candidates[-1]
+            if engine == "rvc":
+                converted_vocal = job_dir / "converted-vocal.wav"
+                run_command(
+                    job_id,
+                    [
+                        str(RVC_PYTHON),
+                        str(RVC_DIR / "infer" / "cli.py"),
+                        "--model", str(RVC_MODEL),
+                        "--input", str(vocal_path),
+                        "--output", str(converted_vocal),
+                        "--pitch", str(pitch_shift),
+                        "--f0-method", "rmvpe",
+                        "--index", str(RVC_INDEX),
+                        "--index-rate", "0.75",
+                        "--rms-mix-rate", "1.0",
+                        "--protect", "0.33",
+                        "--format", "wav",
+                        "--overwrite",
+                    ],
+                    cwd=RVC_DIR,
+                    stage="converting",
+                )
+                if not converted_vocal.is_file():
+                    raise RuntimeError("RVC 没有生成 WAV 输出文件。")
+            else:
+                converted_dir = job_dir / "converted"
+                run_command(
+                    job_id,
+                    [
+                        sys.executable,
+                        str(SEEDVC_DIR / "inference.py"),
+                        "--source", str(vocal_path),
+                        "--target", str(reference_path),
+                        "--output", str(converted_dir),
+                        "--diffusion-steps", str(diffusion_steps),
+                        "--length-adjust", "1.0",
+                        "--inference-cfg-rate", "0.7",
+                        "--f0-condition", "True",
+                        "--auto-f0-adjust", "False",
+                        "--semi-tone-shift", str(pitch_shift),
+                        "--fp16", fp16,
+                    ],
+                    cwd=SEEDVC_DIR,
+                    stage="converting",
+                )
+                converted_candidates = sorted(
+                    converted_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime
+                )
+                if not converted_candidates:
+                    raise RuntimeError("Seed-VC 没有生成 WAV 输出文件。")
+                converted_vocal = converted_candidates[-1]
 
             update_job(
                 job_id,
