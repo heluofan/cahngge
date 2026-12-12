@@ -58,14 +58,14 @@ mkdir -p third_party data/profiles/wakaba-mutsumi data/jobs data/tmp data/worksp
 touch .env
 if ! grep -q '^API_TOKEN=.' .env; then
   API_TOKEN_VALUE="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
-  printf 'API_TOKEN=%s\\n' "$API_TOKEN_VALUE" >> .env
+  printf 'API_TOKEN=%s\n' "$API_TOKEN_VALUE" >> .env
   echo "Generated a new private API token."
 fi
 if ! grep -q '^WORKSPACE_ROOT=' .env; then
-  printf 'WORKSPACE_ROOT=%s\\n' "$ROOT/data/workspace" >> .env
+  printf 'WORKSPACE_ROOT=%s\n' "$ROOT/data/workspace" >> .env
 fi
 if ! grep -q '^CORS_ORIGINS=' .env; then
-  printf 'CORS_ORIGINS=https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080\\n' >> .env
+  printf 'CORS_ORIGINS=https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080\n' >> .env
 fi
 chmod 600 .env
 echo "Private .env configuration is ready; existing values are preserved."
