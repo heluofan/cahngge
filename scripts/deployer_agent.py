@@ -329,18 +329,69 @@ def app_health(api_token: str) -> dict[str, Any] | None:
         return None
 
 
+def process_belongs_to_target(pid: int, target: Path) -> bool:
+    proc_dir = Path("/proc") / str(pid)
+    try:
+        cwd = Path(os.readlink(proc_dir / "cwd")).resolve()
+        cmdline = (proc_dir / "cmdline").read_bytes().replace(b"\\0", b" ").decode("utf-8", "replace")
+        return cwd == target.resolve() and (
+            "start_server.sh" in cmdline or "uvicorn backend.app:app" in cmdline
+        )
+    except OSError:
+        return False
+
+
 def start_application(job_id: str, target: Path, api_token: str) -> None:
+    systemctl = shutil.which("systemctl")
+    unit_path = write_user_service(target)
+
+    if systemctl:
+        active = subprocess.run(
+            [systemctl, "--user", "is-active", "--quiet", "cahngge-voice-cover.service"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if active.returncode == 0:
+            restart = subprocess.run(
+                [systemctl, "--user", "restart", "cahngge-voice-cover.service"],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if restart.returncode == 0:
+                add_log(job_id, "已重启 systemd 管理的翻唱 API，以应用最新代码和 GPU 配置。")
+                return
+            add_log(job_id, "systemd restart 失败：" + (restart.stderr or "")[-500:])
+
+    pid_path = target / "data" / "api.pid"
     if port_is_open(APP_PORT):
         health = app_health(api_token)
         if health and health.get("ok"):
-            add_log(job_id, "翻唱 API 已在运行，健康检查通过。")
-            return
-        raise RuntimeError(
-            "本机端口 " + str(APP_PORT) + " 已被其他服务占用。为避免影响其他服务，没有停止或覆盖它。"
-        )
+            old_pid = None
+            try:
+                old_pid = int(pid_path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                pass
+            if old_pid is not None and process_belongs_to_target(old_pid, target):
+                try:
+                    os.kill(old_pid, 15)
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline and port_is_open(APP_PORT):
+                        time.sleep(0.5)
+                except ProcessLookupError:
+                    pass
+            else:
+                raise RuntimeError(
+                    "翻唱 API 已在端口 "
+                    + str(APP_PORT)
+                    + " 运行，但不是部署代理管理的进程。为避免影响其他服务，没有停止它。"
+                )
+        else:
+            raise RuntimeError(
+                "本机端口 " + str(APP_PORT) + " 已被其他服务占用。为避免影响其他服务，没有停止或覆盖它。"
+            )
 
-    unit_path = write_user_service(target)
-    systemctl = shutil.which("systemctl")
     if systemctl:
         reload_result = subprocess.run(
             [systemctl, "--user", "daemon-reload"],
@@ -365,15 +416,6 @@ def start_application(job_id: str, target: Path, api_token: str) -> None:
     log_path = target / "data" / "logs" / "api.log"
     pid_path = target / "data" / "api.pid"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    if pid_path.exists():
-        try:
-            old_pid = int(pid_path.read_text(encoding="utf-8").strip())
-            cmdline = Path("/proc") / str(old_pid) / "cmdline"
-            if cmdline.exists() and b"uvicorn" in cmdline.read_bytes():
-                os.kill(old_pid, 15)
-                time.sleep(1)
-        except (OSError, ValueError, ProcessLookupError):
-            pass
     with log_path.open("ab") as output:
         process = subprocess.Popen(
             ["/bin/bash", str(target / "scripts" / "start_server.sh")],
@@ -387,7 +429,6 @@ def start_application(job_id: str, target: Path, api_token: str) -> None:
     pid_path.write_text(str(process.pid), encoding="utf-8")
     os.chmod(pid_path, 0o600)
     add_log(job_id, "API 已作为后台进程启动；当前环境不支持 systemd --user。")
-
 
 def wait_for_app(job_id: str, api_token: str, timeout_seconds: int = 120) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_seconds
