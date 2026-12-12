@@ -48,6 +48,7 @@ RVC_PYTHON = Path(os.getenv("RVC_PYTHON", str(ROOT / ".venv-rvc" / "bin" / "pyth
 RVC_MODEL = Path(os.getenv("MUTSUMI_RVC_MODEL", str(DATA_DIR / "models" / PROFILE_ID / "mutsumi.pth"))).resolve()
 RVC_INDEX = Path(os.getenv("MUTSUMI_RVC_INDEX", str(DATA_DIR / "models" / PROFILE_ID / "added_IVF345_Flat_nprobe_1_mutsumi_v2.index"))).resolve()
 ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 GPU_LOCK = threading.Semaphore(1)
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
@@ -155,11 +156,25 @@ def probe_duration(path: Path) -> float:
         text=True,
     )
     if result.returncode != 0:
-        raise ValueError("无法读取音频文件，请确认文件没有损坏。")
+        raise ValueError("无法读取媒体文件，请确认文件没有损坏。")
     try:
         return float(result.stdout.strip())
     except ValueError as exc:
-        raise ValueError("音频时长无法识别。") from exc
+        raise ValueError("媒体时长无法识别。") from exc
+
+
+def has_audio_stream(path: Path) -> bool:
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "a:0",
+            "-show_entries", "stream=index", "-of", "csv=p=0", str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise ValueError("无法读取视频音轨信息：" + (result.stderr or result.stdout)[-800:])
+    return bool(result.stdout.strip())
 
 
 def probe_loudness(path: Path) -> dict[str, float]:
@@ -247,13 +262,21 @@ def safe_stem(filename: str) -> str:
     return (stem or "audio")[:80]
 
 
-async def save_upload(upload: UploadFile, destination: Path) -> int:
+async def save_upload(
+    upload: UploadFile,
+    destination: Path,
+    allow_video: bool = False,
+) -> int:
     suffix = Path(upload.filename or "").suffix.lower()
-    if suffix not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="不支持的音频格式。请上传 WAV、MP3、FLAC、M4A、OGG 或 OPUS。",
+    allowed_extensions = ALLOWED_EXTENSIONS | (VIDEO_EXTENSIONS if allow_video else set())
+    if suffix not in allowed_extensions:
+        detail = (
+            "不支持的媒体格式。请上传 WAV、MP3、FLAC、M4A、OGG、OPUS，"
+            "或 MP4、MOV、M4V、MKV、WEBM、AVI 视频。"
+            if allow_video
+            else "不支持的音频格式。请上传 WAV、MP3、FLAC、M4A、OGG 或 OPUS。"
         )
+        raise HTTPException(status_code=400, detail=detail)
     size = 0
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -549,13 +572,23 @@ async def create_conversion(
             detail="Seed-VC 尚未安装。请在服务器执行 bash scripts/install.sh。",
         )
 
+    source_suffix = Path(file.filename or "").suffix.lower()
+    is_video_upload = source_suffix in VIDEO_EXTENSIONS
+    if source_suffix not in ALLOWED_EXTENSIONS and not is_video_upload:
+        raise HTTPException(
+            status_code=400,
+            detail="不支持的媒体格式。请上传常见音频文件或 MP4/MOV/MKV/WEBM 视频。",
+        )
+
     job_id = uuid.uuid4().hex
     job_dir = JOBS_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
-    source_path = job_dir / f"source{Path(file.filename or '').suffix.lower()}"
-    await save_upload(file, source_path)
+    source_path = job_dir / f"source{source_suffix}"
+    await save_upload(file, source_path, allow_video=True)
 
     try:
+        if is_video_upload and not has_audio_stream(source_path):
+            raise ValueError("这个视频没有可提取的音轨，请换一个包含声音的视频。")
         duration = probe_duration(source_path)
     except Exception as exc:
         shutil.rmtree(job_dir, ignore_errors=True)
@@ -577,6 +610,7 @@ async def create_conversion(
             "progress": 0,
             "message": "任务已排队，等待 GPU。",
             "filename": display_name,
+            "source_type": "video" if is_video_upload else "audio",
             "duration_seconds": round(duration, 2),
             "created_at": now_iso(),
             "updated_at": now_iso(),
@@ -629,6 +663,37 @@ def process_job(
             gpu = get_gpu_info()
             device = "cuda" if gpu.get("cuda_available") else "cpu"
             fp16 = "True" if gpu.get("cuda_available") else "False"
+
+            if source_path.suffix.lower() in VIDEO_EXTENSIONS:
+                extracted_audio = job_dir / "extracted-audio.wav"
+                update_job(
+                    job_id,
+                    stage="extracting",
+                    progress=12,
+                    message="正在从视频中提取音轨（FFmpeg）。",
+                )
+                run_command(
+                    job_id,
+                    [
+                        "ffmpeg", "-y", "-i", str(source_path),
+                        "-map", "0:a:0", "-vn",
+                        "-ac", "2", "-ar", "44100",
+                        "-c:a", "pcm_s16le", str(extracted_audio),
+                    ],
+                    stage="extracting",
+                )
+                if not extracted_audio.is_file() or extracted_audio.stat().st_size <= 44:
+                    raise RuntimeError("视频音轨提取失败：没有生成有效的 WAV 音频。")
+                extracted_duration = probe_duration(extracted_audio)
+                if extracted_duration <= 0 or extracted_duration > MAX_AUDIO_MINUTES * 60:
+                    raise RuntimeError(
+                        f"视频提取出的音频时长必须大于 0 且不超过 {MAX_AUDIO_MINUTES} 分钟。"
+                    )
+                add_log(
+                    job_id,
+                    f"[视频音轨提取] 已提取为 44.1 kHz PCM WAV，时长 {extracted_duration:.2f}s。",
+                )
+                source_path = extracted_audio
 
             if source_is_vocal:
                 vocal_path = job_dir / "source-vocal.wav"
