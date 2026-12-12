@@ -6,6 +6,9 @@ cd "$ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 RVC_DIR="${RVC_DIR:-$ROOT/third_party/rvc}"
+# The Mutsumi model card names Pallas-Bot-AI as its prepared runtime.
+# Pin the same RVC submodule revision used by that runtime.
+RVC_COMMIT="4338f12c3c28c80b3ac015e2d0df66c41592746d"
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
@@ -28,9 +31,24 @@ if [[ ! -d "$RVC_DIR/.git" ]]; then
   # shellcheck source=scripts/lib_git.sh
   source "$ROOT/scripts/lib_git.sh"
   clone_with_mirror https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git "$RVC_DIR"
-else
-  echo "RVC checkout already exists; leaving it unchanged."
 fi
+
+if [[ -n "$(git -C "$RVC_DIR" status --porcelain --untracked-files=no)" ]]; then
+  echo "RVC checkout has tracked local modifications; refusing to overwrite them." >&2
+  echo "Review $RVC_DIR, commit or back up local changes, then rerun this installer." >&2
+  exit 1
+fi
+
+echo "Pinning RVC runtime to Pallas-compatible commit $RVC_COMMIT ..."
+git -C "$RVC_DIR" fetch --depth 1 origin "$RVC_COMMIT"
+git -C "$RVC_DIR" checkout --detach "$RVC_COMMIT"
+
+for required in infer/module/models.py infer/vc/pipeline.py infer/hubert.py tools/pymss/cli.py requirments_cu128_py312.txt; do
+  if [[ ! -f "$RVC_DIR/$required" ]]; then
+    echo "Pinned RVC runtime is incomplete: $required" >&2
+    exit 1
+  fi
+done
 
 if [[ ! -d .venv-rvc ]]; then
   "$PYTHON_BIN" -m venv .venv-rvc
@@ -55,8 +73,8 @@ if torch.cuda.is_available():
     print("GPU:", torch.cuda.get_device_name(0))
 PY
 
-# RVC 的 cli.py 用 `from infer...` 导入，需要把仓库根目录放进 sys.path，
-# 否则会报 "No module named 'infer'" 或连带的 torch 导入错误。
+# RVC/PyMSS 推理入口从仓库根目录导入 infer.* 和 tools.pymss.*。
+# 将仓库根目录加入该独立 Python 环境的 sys.path。
 RVC_SITE="$("$ROOT/.venv-rvc/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 printf '%s\n' "$RVC_DIR" > "$RVC_SITE/cahngge_rvc.pth"
 
@@ -84,4 +102,5 @@ echo "Then, if you have confirmed the community model's usage terms, run:"
 echo "  source .venv/bin/activate"
 echo "  python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms"
 echo
-echo "The main web app uses .venv-rvc/bin/python for the RVC engine."
+echo "The web app uses scripts/infer_mutsumi_rvc.py with the pinned Pallas-compatible RVC runtime."
+echo "The same environment provides PyMSS BS-Roformer vocal separation."
