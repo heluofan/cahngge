@@ -36,6 +36,7 @@ TOKEN_FILE = Path(
         str(Path.home() / ".config" / "cahngge-deployer" / "token"),
     )
 ).expanduser()
+STATE_FILE = Path.home() / ".config" / "cahngge-deployer" / "last_deployment.json"
 BIND_HOST = os.getenv("DEPLOY_AGENT_BIND", "127.0.0.1")
 PORT = int(os.getenv("DEPLOY_AGENT_PORT", "8099"))
 APP_PORT = int(os.getenv("CAHNGGE_APP_PORT", "8088"))
@@ -450,6 +451,75 @@ def wait_for_app(job_id: str, api_token: str, timeout_seconds: int = 120) -> dic
     )
 
 
+def persist_deployment_state(target: Path, gpu_id: int) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(
+        json.dumps(
+            {"target_dir": str(target), "gpu_id": gpu_id, "updated_at": now_iso()},
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(STATE_FILE, 0o600)
+
+
+def restore_last_deployment() -> None:
+    if not STATE_FILE.is_file():
+        return
+    try:
+        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        target = safe_deploy_path(str(state["target_dir"]))
+        gpu_id = int(state.get("gpu_id", 2))
+        if not (target / "scripts" / "start_server.sh").is_file():
+            return
+        api_token = read_env_file(target / ".env").get("API_TOKEN", "")
+        if not api_token:
+            return
+        if port_is_open(APP_PORT):
+            if app_health(api_token):
+                print("Existing cahngge API is already healthy.", flush=True)
+            else:
+                print("App port is occupied; startup restore will not touch the existing process.", flush=True)
+            return
+        write_user_service(target)
+        systemctl = shutil.which("systemctl")
+        if systemctl:
+            subprocess.run(
+                [systemctl, "--user", "daemon-reload"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            started = subprocess.run(
+                [systemctl, "--user", "enable", "--now", "cahngge-voice-cover.service"],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if started.returncode == 0:
+                print("Restored cahngge app using systemd --user.", flush=True)
+                return
+        log_path = target / "data" / "logs" / "api.log"
+        pid_path = target / "data" / "api.pid"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("ab") as output:
+            process = subprocess.Popen(
+                ["/bin/bash", str(target / "scripts" / "start_server.sh")],
+                cwd=str(target),
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        pid_path.write_text(str(process.pid), encoding="utf-8")
+        os.chmod(pid_path, 0o600)
+        print("Restored cahngge app as a background process.", flush=True)
+    except Exception as exc:
+        print("Could not restore previous deployment: " + str(exc), flush=True)
+
+
 def run_deployment(job_id: str, target: Path, gpu_id: int, accept_model_terms: bool) -> None:
     global ACTIVE_JOB
     try:
@@ -496,6 +566,7 @@ def run_deployment(job_id: str, target: Path, gpu_id: int, accept_model_terms: b
         update_job(job_id, stage="starting", progress=95, message="正在启动翻唱 API。")
         start_application(job_id, target, api_token)
         health = wait_for_app(job_id, api_token)
+        persist_deployment_state(target, gpu_id)
         update_job(
             job_id,
             status="completed",
@@ -689,6 +760,7 @@ def main() -> None:
         raise SystemExit(
             "Missing deploy token. Run scripts/bootstrap_deployer.sh or configure DEPLOY_AGENT_TOKEN."
         )
+    restore_last_deployment()
     server = ThreadingHTTPServer((BIND_HOST, PORT), Handler)
     server.daemon_threads = True
     print(
