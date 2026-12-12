@@ -898,6 +898,10 @@ async function initializeServerSettings() {
     const response = await fetch("/local/status");
     const status = await response.json();
     if (!status.connected) {
+      serverToken = "";
+      deployAgentToken = "";
+      sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
+      sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
       setDeployAgentUi(false, "等待 SSH 连接");
       return;
     }
