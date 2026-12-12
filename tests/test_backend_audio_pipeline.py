@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.app import find_demucs_stems
+from backend.audio_pipeline import find_demucs_stems
 
 
 class DemucsStemResolutionTests(unittest.TestCase):

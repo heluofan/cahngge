@@ -18,6 +18,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.audio_pipeline import find_demucs_stems
+
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
 SEEDVC_DIR = Path(os.getenv("SEEDVC_DIR", str(ROOT / "third_party" / "seed-vc"))).resolve()
@@ -349,24 +351,6 @@ def rvc_runtime_ready() -> bool:
         return result.returncode == 0 and result.stdout.strip() == RVC_EXPECTED_COMMIT
     except (OSError, subprocess.SubprocessError):
         return False
-
-
-def find_demucs_stems(output_dir: Path) -> tuple[Path, Path | None]:
-    """Find the expected two-stem Demucs WAV outputs without accepting unrelated files."""
-    vocals = sorted(
-        output_dir.rglob("vocals.wav"),
-        key=lambda path: path.stat().st_size,
-        reverse=True,
-    )
-    if not vocals:
-        produced = ", ".join(path.name for path in output_dir.rglob("*.wav")) or "没有 WAV 输出"
-        raise RuntimeError("Demucs 没有生成预期的人声文件。输出：" + produced)
-    instrumentals = sorted(
-        output_dir.rglob("no_vocals.wav"),
-        key=lambda path: path.stat().st_size,
-        reverse=True,
-    )
-    return vocals[0], instrumentals[0] if instrumentals else None
 
 
 def profile_engine() -> str | None:
