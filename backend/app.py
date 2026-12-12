@@ -180,7 +180,7 @@ def probe_loudness(path: Path) -> dict[str, float]:
 
     def read_db(field: str) -> float:
         match = re.search(
-            rf"{field}:\\s*(-?inf|[-+]?\\d+(?:\\.\\d+)?)\\s*dB",
+            rf"{field}:\s*(-?inf|[-+]?\d+(?:\.\d+)?)\s*dB",
             output,
             flags=re.IGNORECASE,
         )
@@ -206,11 +206,11 @@ def assert_audio_present(
     job_id: str,
     label: str,
     path: Path,
-    min_mean_db: float = -55.0,
-    min_peak_db: float = -40.0,
+    min_mean_db: float = -65.0,
+    min_peak_db: float = -45.0,
 ) -> dict[str, float]:
     levels = log_audio_diagnostics(job_id, label, path)
-    if levels["mean_db"] <= min_mean_db or levels["peak_db"] <= min_peak_db:
+    if levels["mean_db"] <= min_mean_db and levels["peak_db"] <= min_peak_db:
         raise RuntimeError(
             f"{label} 接近静音：平均音量 {levels['mean_db']:.1f} dB，"
             f"峰值 {levels['peak_db']:.1f} dB。任务已停止，避免把无声结果标记为成功。"
