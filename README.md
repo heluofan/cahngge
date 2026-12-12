@@ -41,6 +41,13 @@ bash scripts/install.sh
 
 The installer creates `.venv`, clones the upstream Seed-VC source into `third_party/seed-vc`, installs the GPU runtime and app dependencies, and downloads no character-specific voice data. The first conversion downloads the generic Seed-VC singing checkpoint and its required encoder/vocoder assets from their configured model repositories. This avoids committing multi-gigabyte weights into Git.
 
+Optional: pre-download the generic singing checkpoint, RMVPE, CAMPPlus, Whisper-small and BigVGAN assets (several GB total) before the first job:
+
+```bash
+source .venv/bin/activate
+python scripts/download_models.py
+```
+
 Start the service:
 
 ```bash
