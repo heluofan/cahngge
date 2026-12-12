@@ -40,13 +40,19 @@ CORS_ORIGINS = [
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "250"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_AUDIO_MINUTES = int(os.getenv("MAX_AUDIO_MINUTES", "15"))
-DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
+DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs").strip() or "htdemucs"
+# Match the separator used by Pallas-Bot-AI's production singing pipeline.
+# PyMSS remains available as an explicit experimental alternative.
+RVC_SEPARATOR = os.getenv("RVC_SEPARATOR", "demucs").strip().lower()
+RVC_DEMUCS_MODEL = os.getenv("RVC_DEMUCS_MODEL", "hdemucs_mmi").strip() or "hdemucs_mmi"
 PYMSS_VOCAL_MODEL = os.getenv(
     "PYMSS_VOCAL_MODEL", "model_bs_roformer_ep_368_sdr_12.9628.ckpt"
 )
 PYMSS_MODEL_DIR = Path(
     os.getenv("PYMSS_MODEL_DIR", str(DATA_DIR / "models" / "pymss"))
 ).resolve()
+if RVC_SEPARATOR not in {"demucs", "pymss"}:
+    raise RuntimeError("RVC_SEPARATOR must be either 'demucs' or 'pymss'.")
 PROFILE_ID = "wakaba-mutsumi"
 PROFILE_NAME = "若叶睦"
 RVC_DIR = Path(os.getenv("RVC_DIR", str(ROOT / "third_party" / "rvc"))).resolve()
@@ -323,13 +329,14 @@ def rvc_runtime_ready() -> bool:
         RVC_DIR / "infer" / "module" / "models.py",
         RVC_DIR / "infer" / "vc" / "pipeline.py",
         RVC_DIR / "infer" / "hubert.py",
-        RVC_DIR / "tools" / "pymss" / "cli.py",
         RVC_DIR / "assets" / "hubert_base" / "config.json",
         RVC_DIR / "assets" / "hubert_base" / "preprocessor_config.json",
         RVC_DIR / "assets" / "hubert_base" / "pytorch_model.bin",
         RVC_DIR / "assets" / "rmvpe" / "rmvpe.pt",
         ROOT / "scripts" / "infer_mutsumi_rvc.py",
     )
+    if RVC_SEPARATOR == "pymss":
+        required += (RVC_DIR / "tools" / "pymss" / "cli.py",)
     if not RVC_PYTHON.is_file() or not all(path.is_file() for path in required):
         return False
     try:
@@ -342,6 +349,24 @@ def rvc_runtime_ready() -> bool:
         return result.returncode == 0 and result.stdout.strip() == RVC_EXPECTED_COMMIT
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def find_demucs_stems(output_dir: Path) -> tuple[Path, Path | None]:
+    """Find the expected two-stem Demucs WAV outputs without accepting unrelated files."""
+    vocals = sorted(
+        output_dir.rglob("vocals.wav"),
+        key=lambda path: path.stat().st_size,
+        reverse=True,
+    )
+    if not vocals:
+        produced = ", ".join(path.name for path in output_dir.rglob("*.wav")) or "没有 WAV 输出"
+        raise RuntimeError("Demucs 没有生成预期的人声文件。输出：" + produced)
+    instrumentals = sorted(
+        output_dir.rglob("no_vocals.wav"),
+        key=lambda path: path.stat().st_size,
+        reverse=True,
+    )
+    return vocals[0], instrumentals[0] if instrumentals else None
 
 
 def profile_engine() -> str | None:
@@ -753,15 +778,17 @@ def process_job(
                     stage="separating",
                     progress=18,
                     message=(
-                        "PyMSS BS-Roformer 正在提取人声。"
-                        if engine == "rvc"
-                        else "Demucs 正在分离人声和伴奏。"
+                        f"PyMSS BS-Roformer ({PYMSS_VOCAL_MODEL}) 正在提取人声。"
+                        if engine == "rvc" and RVC_SEPARATOR == "pymss"
+                        else (
+                            f"Demucs {RVC_DEMUCS_MODEL if engine == 'rvc' else DEMUCS_MODEL} "
+                            "正在分离人声和伴奏。"
+                        )
                     ),
                 )
                 separation_dir = job_dir / "separated"
-                if engine == "rvc":
-                    # The Mutsumi model card points to the Pallas-compatible RVC
-                    # runtime. Its pinned checkout includes the PyMSS/MSST backend.
+                if engine == "rvc" and RVC_SEPARATOR == "pymss":
+                    # Optional experimental separator; not the Pallas production default.
                     run_command(
                         job_id,
                         [
@@ -808,12 +835,15 @@ def process_job(
                         f"伴奏文件={instrumental_path.name if instrumental_path else '未生成'}。",
                     )
                 else:
+                    # Pallas-Bot-AI's singing pipeline uses Demucs hdemucs_mmi.
+                    # Keep the stems lossless WAV; do not encode an MP3 before RVC.
+                    demucs_model = RVC_DEMUCS_MODEL if engine == "rvc" else DEMUCS_MODEL
                     run_command(
                         job_id,
                         [
                             sys.executable, "-m", "demucs",
                             "--two-stems=vocals",
-                            "-n", DEMUCS_MODEL,
+                            "-n", demucs_model,
                             "--device", device,
                             "--shifts", "1",
                             "-o", str(separation_dir),
@@ -821,12 +851,13 @@ def process_job(
                         ],
                         stage="separating",
                     )
-                    vocal_candidates = list(separation_dir.rglob("vocals.wav"))
-                    instrumental_candidates = list(separation_dir.rglob("no_vocals.wav"))
-                    if not vocal_candidates:
-                        raise RuntimeError("Demucs 没有生成预期的人声文件。")
-                    vocal_path = vocal_candidates[0]
-                    instrumental_path = instrumental_candidates[0] if instrumental_candidates else None
+                    vocal_path, instrumental_path = find_demucs_stems(separation_dir)
+                    add_log(
+                        job_id,
+                        f"[人声分离] 使用 Demucs {demucs_model}；"
+                        f"人声文件={vocal_path.name}；"
+                        f"伴奏文件={instrumental_path.name if instrumental_path else '未生成'}。",
+                    )
 
                 source_vocal_levels = assert_audio_present(
                     job_id, "分离后人声", vocal_path

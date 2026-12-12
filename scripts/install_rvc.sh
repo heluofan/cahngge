@@ -43,7 +43,7 @@ echo "Pinning RVC runtime to Pallas-compatible commit $RVC_COMMIT ..."
 git -C "$RVC_DIR" fetch --depth 1 origin "$RVC_COMMIT"
 git -C "$RVC_DIR" checkout --detach "$RVC_COMMIT"
 
-for required in infer/module/models.py infer/vc/pipeline.py infer/hubert.py tools/pymss/cli.py requirments_cu128_py312.txt; do
+for required in infer/module/models.py infer/vc/pipeline.py infer/hubert.py requirments_cu128_py312.txt; do
   if [[ ! -f "$RVC_DIR/$required" ]]; then
     echo "Pinned RVC runtime is incomplete: $required" >&2
     exit 1
@@ -73,8 +73,7 @@ if torch.cuda.is_available():
     print("GPU:", torch.cuda.get_device_name(0))
 PY
 
-# RVC/PyMSS 推理入口从仓库根目录导入 infer.* 和 tools.pymss.*。
-# 将仓库根目录加入该独立 Python 环境的 sys.path。
+# RVC 推理入口从仓库根目录导入 infer.*；将其加入独立 Python 环境的 sys.path。
 RVC_SITE="$("$ROOT/.venv-rvc/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 printf '%s\n' "$RVC_DIR" > "$RVC_SITE/cahngge_rvc.pth"
 
@@ -117,4 +116,5 @@ echo "  source .venv/bin/activate"
 echo "  python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms"
 echo
 echo "The web app uses scripts/infer_mutsumi_rvc.py with the pinned Pallas-compatible RVC runtime."
-echo "The same environment provides PyMSS BS-Roformer vocal separation."
+echo "Default vocal separation uses Demucs hdemucs_mmi to match Pallas-Bot-AI."
+echo "Optional PyMSS separation can be enabled with RVC_SEPARATOR=pymss."

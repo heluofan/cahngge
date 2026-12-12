@@ -140,7 +140,15 @@ def write_audio(path: Path, sample_rate: int, audio) -> None:
     import soundfile as sf
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(path), np.asarray(audio), int(sample_rate), format="WAV", subtype="PCM_24")
+    samples = np.asarray(audio)
+    if samples.ndim != 1 or samples.size == 0:
+        raise ValueError(f"RVC returned an invalid audio shape: {samples.shape}")
+    if samples.dtype != np.int16:
+        raise TypeError(f"RVC Pipeline should return int16 PCM, got {samples.dtype}")
+    if not np.isfinite(samples).all():
+        raise ValueError("RVC returned non-finite audio samples.")
+    # Pipeline.pipeline() returns int16 PCM. Match Pallas' WAV serialization.
+    sf.write(str(path), samples, int(sample_rate), format="WAV", subtype="PCM_16")
 
 
 def run_inference(args: argparse.Namespace) -> None:

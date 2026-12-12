@@ -28,6 +28,8 @@ jobs:
         run: python -c "import local_app; assert local_app.app"
       - name: Check browser JavaScript
         run: node --check frontend/app.js
+      - name: Run audio pipeline unit tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
       - name: Check installer syntax
         run: bash -n scripts/install.sh scripts/install_rvc.sh scripts/start_server.sh scripts/bootstrap_deployer.sh scripts/run_local_unix.sh
       - name: Check required files
