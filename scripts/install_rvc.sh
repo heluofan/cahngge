@@ -8,9 +8,19 @@ PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 RVC_DIR="${RVC_DIR:-$ROOT/third_party/rvc}"
 
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-  echo "Python 3.12 is required for the current RVC CUDA 12.8 dependency set." >&2
-  echo "Install python3.12 and python3.12-venv, or set PYTHON_BIN." >&2
-  exit 1
+  if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
+    echo "Run scripts/install.sh first to create the main Python environment." >&2
+    exit 1
+  fi
+  echo "Python 3.12 not found; bootstrapping it with uv in the project environment."
+  "$ROOT/.venv/bin/python" -m pip install --upgrade uv
+  UV_BIN="$ROOT/.venv/bin/uv"
+  "$UV_BIN" python install 3.12
+  PYTHON_BIN="$("$UV_BIN" python find 3.12)"
+  if [[ ! -x "$PYTHON_BIN" ]]; then
+    echo "Could not locate the managed Python 3.12 runtime." >&2
+    exit 1
+  fi
 fi
 
 mkdir -p third_party
