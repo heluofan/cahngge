@@ -1,5 +1,5 @@
 [Unit]
-Description=Anime Voice Cover Studio
+Description=Anime Voice Cover Remote GPU API
 After=network.target
 
 [Service]
@@ -7,10 +7,12 @@ Type=simple
 User=%i
 WorkingDirectory=/opt/cahngge
 Environment=PYTHONUNBUFFERED=1
-Environment=CUDA_VISIBLE_DEVICES=0
-ExecStart=/opt/cahngge/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8088
+Environment=BIND_HOST=127.0.0.1
+Environment=PORT=8088
+ExecStart=/opt/cahngge/scripts/start_server.sh
 Restart=on-failure
 RestartSec=5
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
