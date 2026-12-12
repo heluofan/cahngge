@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101017">
+  <title>Anime Voice Cover Studio</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark">♫</span>
+        <span>VOICE<span class="brand-accent">LAB</span></span>
+      </a>
+      <div class="topbar-right">
+        <span class="engine-status"><i id="healthDot"></i><span id="healthText">正在检查引擎</span></span>
+        <span class="version-tag">LOCAL GPU STUDIO</span>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="hero-copy">
+        <div class="eyebrow"><span></span> SINGING VOICE CONVERSION</div>
+        <h1>让喜欢的角色，<br><em>唱出你选择的歌。</em></h1>
+        <p>上传歌曲，提取人声，转换音色，再与原伴奏自动混合。让每一次翻唱都保留原曲的旋律与情绪。</p>
+        <div class="hero-pills">
+          <span>✦ Seed-VC</span><span>♫ 44.1 kHz</span><span>◈ GPU 加速</span>
+        </div>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="orbit orbit-one"></div>
+        <div class="orbit orbit-two"></div>
+        <div class="art-core">
+          <div class="art-spark">✦</div>
+          <div class="art-note">♫</div>
+          <div class="art-wave"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+        </div>
+        <span class="art-label label-top">VOICE TRANSFER</span>
+        <span class="art-label label-bottom">SOUND / EMOTION / YOU</span>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="section-heading">
+        <div><span class="section-kicker">WORKSPACE / 01</span><h2>创建一次你的翻唱</h2></div>
+        <span class="local-tag"><i></i> 音频在本机服务器处理</span>
+      </div>
+
+      <div class="grid-layout">
+        <section class="panel profile-panel">
+          <div class="panel-head">
+            <div class="step-number">01</div>
+            <div><h3>角色音色</h3><p>选择目标声音档案</p></div>
+          </div>
+          <div class="character-card">
+            <div class="character-avatar">
+              <div class="avatar-glow"></div>
+              <span class="avatar-symbol">睦</span>
+              <span class="avatar-star">✦</span>
+            </div>
+            <div class="character-info">
+              <span class="character-type">CHARACTER PROFILE</span>
+              <h4>若叶睦</h4>
+              <p>BanG Dream! / Ave Mujica</p>
+              <span id="profileBadge" class="status-badge pending"><i></i> 等待参考音频</span>
+            </div>
+          </div>
+          <div class="profile-instructions">
+            <strong>首次使用，需要配置一次参考音色</strong>
+            <p>上传 3–25 秒清晰、单人、少伴奏的参考声音。保存后，之后翻唱不必重复上传。</p>
+          </div>
+          <label class="upload-box compact-upload" for="referenceFile">
+            <input id="referenceFile" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg">
+            <span class="upload-icon">↑</span>
+            <span><b id="referenceFileName">选择参考音频</b><small>WAV / MP3 / FLAC / M4A</small></span>
+          </label>
+          <audio id="referencePreview" class="audio-preview hidden" controls></audio>
+          <label class="check-row consent-row">
+            <input id="referenceConsent" type="checkbox">
+            <span>我有权使用这段参考音频，并允许在本地生成音色转换作品。</span>
+          </label>
+          <button id="saveProfileBtn" class="button button-secondary full-width" disabled>保存角色音色</button>
+          <div id="profileMessage" class="inline-message" aria-live="polite"></div>
+          <div class="privacy-note"><span>♢</span> 参考音频只保存在你的服务器，不会自动上传到第三方网站。</div>
+        </section>
+
+        <section class="panel source-panel">
+          <div class="panel-head">
+            <div class="step-number">02</div>
+            <div><h3>上传原歌曲</h3><p>选择你想让角色翻唱的音频</p></div>
+          </div>
+          <label id="dropZone" class="upload-box main-upload" for="sourceFile">
+            <input id="sourceFile" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.opus">
+            <span class="upload-icon large">♫</span>
+            <strong id="sourceFileName">将音频拖到这里，或点击上传</strong>
+            <small>支持 WAV / MP3 / FLAC / M4A / OGG / OPUS</small>
+            <span class="upload-limit">单文件最大 250 MB · 最长 15 分钟</span>
+          </label>
+          <div id="sourceMeta" class="file-meta hidden">
+            <span class="file-icon">♫</span>
+            <div><b id="sourceMetaName"></b><small id="sourceMetaSize"></small></div>
+            <button id="clearSourceBtn" class="icon-button" type="button" aria-label="移除音频">×</button>
+          </div>
+          <audio id="sourcePreview" class="audio-preview hidden" controls></audio>
+
+          <div class="source-mode">
+            <div><b>音频类型</b><small>选择是否需要先分离人声</small></div>
+            <label class="toggle">
+              <input id="vocalOnly" type="checkbox">
+              <span class="toggle-track"></span>
+              <span class="toggle-text">已是纯人声</span>
+            </label>
+          </div>
+          <div class="mode-hint" id="modeHint">默认按完整歌曲处理：Demucs 自动分离人声与伴奏，转换后重新混音。</div>
+        </section>
+      </div>
+
+      <section class="panel settings-panel">
+        <div class="panel-head">
+          <div class="step-number">03</div>
+          <div><h3>转换参数</h3><p>先用推荐值，之后可根据试听结果微调</p></div>
+        </div>
+        <div class="settings-grid">
+          <div class="setting">
+            <div class="setting-label"><span>扩散步数</span><b id="stepsValue">40</b></div>
+            <input id="stepsRange" type="range" min="20" max="60" step="5" value="40">
+            <div class="range-labels"><span>20 · 更快</span><span>60 · 更精细</span></div>
+            <p>越高通常越慢，建议先使用 40。</p>
+          </div>
+          <div class="setting">
+            <div class="setting-label"><span>音高调整</span><b id="pitchValue">0 半音</b></div>
+            <input id="pitchRange" type="range" min="-12" max="12" step="1" value="0">
+            <div class="range-labels"><span>-12 · 降低</span><span>+12 · 升高</span></div>
+            <p>默认保留原唱音高，不建议一开始就调整。</p>
+          </div>
+          <div class="setting format-setting">
+            <div class="setting-label"><span>导出格式</span></div>
+            <div class="format-options">
+              <label><input type="radio" name="format" value="mp3" checked><span><b>MP3</b><small>320 kbps</small></span></label>
+              <label><input type="radio" name="format" value="wav"><span><b>WAV</b><small>24-bit PCM</small></span></label>
+            </div>
+            <p>MP3 文件更小；WAV 适合后期制作。</p>
+          </div>
+        </div>
+        <label class="check-row rights-row">
+          <input id="rightsConsent" type="checkbox">
+          <span>我确认拥有上传歌曲及参考音频的必要使用权限，并会遵守相关平台和版权规定。</span>
+        </label>
+        <button id="convertBtn" class="button button-primary full-width" disabled>
+          <span>♫</span> 开始生成翻唱 <span class="button-arrow">→</span>
+        </button>
+        <p class="button-footnote">任务在服务器 GPU 上运行。请勿关闭服务器进程；页面可以保持打开查看进度。</p>
+      </section>
+
+      <section id="progressPanel" class="panel progress-panel hidden">
+        <div class="panel-head">
+          <div class="step-number">04</div>
+          <div><h3>生成进度</h3><p id="progressMessage">任务正在准备</p></div>
+          <span id="progressPercent" class="progress-percent">0%</span>
+        </div>
+        <div class="progress-track"><span id="progressBar"></span></div>
+        <div class="pipeline-steps">
+          <span data-stage="separating">人声分离</span>
+          <span data-stage="converting">音色转换</span>
+          <span data-stage="mixing">混音导出</span>
+        </div>
+        <details class="log-details"><summary>查看运行日志</summary><pre id="jobLogs">等待任务启动…</pre></details>
+      </section>
+
+      <section id="resultPanel" class="panel result-panel hidden">
+        <div class="result-top">
+          <div><span class="section-kicker">YOUR COVER IS READY</span><h3>翻唱已经完成</h3><p>试听效果，满意后下载成品。</p></div>
+          <span class="result-check">✓</span>
+        </div>
+        <audio id="resultAudio" controls></audio>
+        <a id="downloadBtn" class="button button-primary full-width" href="#" download>下载翻唱音频 <span>↓</span></a>
+      </section>
+
+      <footer class="footer">
+        <span>VOICE LAB · SELF-HOSTED AI AUDIO</span>
+        <span>Seed-VC × Demucs · Made for creative experiments</span>
+      </footer>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

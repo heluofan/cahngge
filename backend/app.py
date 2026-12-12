@@ -1,0 +1,565 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT = Path(__file__).resolve().parents[1]
+FRONTEND_DIR = ROOT / "frontend"
+SEEDVC_DIR = Path(os.getenv("SEEDVC_DIR", str(ROOT / "third_party" / "seed-vc"))).resolve()
+DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT / "data"))).resolve()
+PROFILES_DIR = DATA_DIR / "profiles"
+JOBS_DIR = DATA_DIR / "jobs"
+TMP_DIR = DATA_DIR / "tmp"
+
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "250"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_AUDIO_MINUTES = int(os.getenv("MAX_AUDIO_MINUTES", "15"))
+DEMUCS_MODEL = os.getenv("DEMUCS_MODEL", "htdemucs")
+PROFILE_ID = "wakaba-mutsumi"
+PROFILE_NAME = "若叶睦"
+ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
+GPU_LOCK = threading.Semaphore(1)
+JOBS: dict[str, dict[str, Any]] = {}
+JOBS_LOCK = threading.Lock()
+
+for directory in (PROFILES_DIR, JOBS_DIR, TMP_DIR):
+    directory.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Anime Voice Cover Studio", version="0.1.0")
+app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def update_job(job_id: str, **changes: Any) -> None:
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            JOBS[job_id].update(changes)
+            JOBS[job_id]["updated_at"] = now_iso()
+
+
+def add_log(job_id: str, line: str) -> None:
+    line = line.strip()
+    if not line:
+        return
+    with JOBS_LOCK:
+        if job_id in JOBS:
+            logs = JOBS[job_id].setdefault("logs", [])
+            logs.append(line[-500:])
+            JOBS[job_id]["logs"] = logs[-30:]
+
+
+def run_command(
+    job_id: str,
+    command: list[str],
+    cwd: Path | None = None,
+    stage: str | None = None,
+) -> None:
+    if stage:
+        update_job(job_id, stage=stage)
+    add_log(job_id, "$ " + " ".join(command))
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    process = subprocess.Popen(
+        command,
+        cwd=str(cwd) if cwd else str(ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        bufsize=1,
+        env=env,
+    )
+    assert process.stdout is not None
+    for line in process.stdout:
+        add_log(job_id, line)
+    return_code = process.wait()
+    if return_code != 0:
+        with JOBS_LOCK:
+            recent = JOBS.get(job_id, {}).get("logs", [])[-12:]
+        raise RuntimeError(
+            f"Command failed with exit code {return_code}: " + " | ".join(recent)
+        )
+
+
+def probe_duration(path: Path) -> float:
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise ValueError("无法读取音频文件，请确认文件没有损坏。")
+    try:
+        return float(result.stdout.strip())
+    except ValueError as exc:
+        raise ValueError("音频时长无法识别。") from exc
+
+
+def safe_stem(filename: str) -> str:
+    stem = Path(filename or "audio").stem
+    stem = re.sub(r"[^0-9A-Za-z一-龥ぁ-んァ-ン_-]+", "_", stem).strip("_")
+    return (stem or "audio")[:80]
+
+
+async def save_upload(upload: UploadFile, destination: Path) -> int:
+    suffix = Path(upload.filename or "").suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="不支持的音频格式。请上传 WAV、MP3、FLAC、M4A、OGG 或 OPUS。",
+        )
+    size = 0
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"文件超过 {MAX_UPLOAD_MB} MB 上传限制。",
+                    )
+                output.write(chunk)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    finally:
+        await upload.close()
+    if size == 0:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="上传文件为空。")
+    return size
+
+
+def profile_reference() -> Path:
+    return PROFILES_DIR / PROFILE_ID / "reference.wav"
+
+
+def profile_ready() -> bool:
+    return profile_reference().is_file()
+
+
+def get_gpu_info() -> dict[str, Any]:
+    try:
+        import torch
+        available = torch.cuda.is_available()
+        names = (
+            [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+            if available else []
+        )
+        return {
+            "cuda_available": available,
+            "gpu_names": names,
+            "torch_version": torch.__version__,
+            "cuda_version": torch.version.cuda,
+        }
+    except Exception as exc:
+        return {"cuda_available": False, "gpu_names": [], "error": str(exc)}
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    page = FRONTEND_DIR / "index.html"
+    if not page.is_file():
+        raise HTTPException(status_code=500, detail="前端文件不存在。")
+    return HTMLResponse(page.read_text(encoding="utf-8"))
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    return {
+        "ok": True,
+        "ffmpeg": shutil.which("ffmpeg") is not None,
+        "ffprobe": shutil.which("ffprobe") is not None,
+        "seedvc_installed": (SEEDVC_DIR / "inference.py").is_file(),
+        "profile_ready": profile_ready(),
+        "profile_name": PROFILE_NAME,
+        **get_gpu_info(),
+    }
+
+
+@app.get("/api/profiles")
+def list_profiles() -> dict[str, Any]:
+    return {
+        "profiles": [{
+            "id": PROFILE_ID,
+            "name": PROFILE_NAME,
+            "ready": profile_ready(),
+            "reference_url": f"/api/profiles/{PROFILE_ID}/reference" if profile_ready() else None,
+        }]
+    }
+
+
+@app.get("/api/profiles/{profile_id}/reference")
+def get_profile_reference(profile_id: str) -> FileResponse:
+    if profile_id != PROFILE_ID or not profile_ready():
+        raise HTTPException(status_code=404, detail="角色参考音频尚未配置。")
+    return FileResponse(
+        profile_reference(),
+        media_type="audio/wav",
+        filename=f"{PROFILE_ID}-reference.wav",
+    )
+
+
+@app.post("/api/profiles/wakaba-mutsumi")
+async def upload_profile(
+    file: UploadFile = File(...),
+    consent_confirmed: bool = Form(False),
+) -> dict[str, Any]:
+    if not consent_confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="请先确认你有权使用这段参考音频。",
+        )
+    raw_path = TMP_DIR / f"profile-{uuid.uuid4().hex}{Path(file.filename or '').suffix.lower()}"
+    await save_upload(file, raw_path)
+    try:
+        try:
+            duration = probe_duration(raw_path)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if duration < 1.0 or duration > 120:
+            raise HTTPException(
+                status_code=400,
+                detail="参考音频建议 3–25 秒，最多允许上传 120 秒。",
+            )
+        profile_dir = PROFILES_DIR / PROFILE_ID
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        output_path = profile_reference()
+        command = [
+            "ffmpeg", "-y", "-i", str(raw_path), "-vn", "-t", "25",
+            "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le", str(output_path),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise HTTPException(status_code=400, detail="参考音频转换失败，请检查文件。")
+        metadata = {
+            "profile_id": PROFILE_ID,
+            "display_name": PROFILE_NAME,
+            "consent_confirmed": True,
+            "consent_recorded_at": now_iso(),
+            "source_filename": Path(file.filename or "reference").name,
+            "source_duration_seconds": round(duration, 2),
+            "stored_duration_seconds": round(min(duration, 25), 2),
+        }
+        (profile_dir / "profile.json").write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return {
+            "ok": True,
+            "profile": {
+                "id": PROFILE_ID,
+                "name": PROFILE_NAME,
+                "ready": True,
+                "duration_seconds": metadata["stored_duration_seconds"],
+            },
+        }
+    finally:
+        raw_path.unlink(missing_ok=True)
+
+
+@app.post("/api/convert")
+async def create_conversion(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    profile_id: str = Form(PROFILE_ID),
+    source_is_vocal: bool = Form(False),
+    pitch_shift: int = Form(0),
+    diffusion_steps: int = Form(40),
+    output_format: str = Form("mp3"),
+    rights_confirmed: bool = Form(False),
+) -> dict[str, Any]:
+    if profile_id != PROFILE_ID:
+        raise HTTPException(status_code=400, detail="未知角色档案。")
+    if not profile_ready():
+        raise HTTPException(status_code=400, detail="请先在角色音色管理中上传参考音频。")
+    if not rights_confirmed:
+        raise HTTPException(status_code=400, detail="请确认你有权使用上传的歌曲和参考音频。")
+    if pitch_shift < -12 or pitch_shift > 12:
+        raise HTTPException(status_code=400, detail="音高调整范围为 -12 到 +12 半音。")
+    if diffusion_steps < 20 or diffusion_steps > 60:
+        raise HTTPException(status_code=400, detail="扩散步数范围为 20 到 60。")
+    if output_format not in {"wav", "mp3"}:
+        raise HTTPException(status_code=400, detail="输出格式仅支持 WAV 或 MP3。")
+    if not (SEEDVC_DIR / "inference.py").is_file():
+        raise HTTPException(
+            status_code=503,
+            detail="Seed-VC 尚未安装。请在服务器执行 bash scripts/install.sh。",
+        )
+
+    job_id = uuid.uuid4().hex
+    job_dir = JOBS_DIR / job_id
+    job_dir.mkdir(parents=True, exist_ok=True)
+    source_path = job_dir / f"source{Path(file.filename or '').suffix.lower()}"
+    await save_upload(file, source_path)
+
+    try:
+        duration = probe_duration(source_path)
+    except Exception as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if duration <= 0 or duration > MAX_AUDIO_MINUTES * 60:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=400,
+            detail=f"歌曲时长必须大于 0 且不超过 {MAX_AUDIO_MINUTES} 分钟。",
+        )
+
+    display_name = safe_stem(file.filename or "audio")
+    with JOBS_LOCK:
+        JOBS[job_id] = {
+            "id": job_id,
+            "status": "queued",
+            "stage": "queued",
+            "progress": 0,
+            "message": "任务已排队，等待 GPU。",
+            "filename": display_name,
+            "duration_seconds": round(duration, 2),
+            "created_at": now_iso(),
+            "updated_at": now_iso(),
+            "logs": [],
+        }
+
+    background_tasks.add_task(
+        process_job,
+        job_id,
+        source_path,
+        profile_reference(),
+        source_is_vocal,
+        pitch_shift,
+        diffusion_steps,
+        output_format,
+        display_name,
+    )
+    return {"ok": True, "job_id": job_id, "status": "queued"}
+
+
+def process_job(
+    job_id: str,
+    source_path: Path,
+    reference_path: Path,
+    source_is_vocal: bool,
+    pitch_shift: int,
+    diffusion_steps: int,
+    output_format: str,
+    display_name: str,
+) -> None:
+    job_dir = JOBS_DIR / job_id
+    try:
+        with GPU_LOCK:
+            update_job(
+                job_id,
+                status="running",
+                stage="preparing",
+                progress=5,
+                message="正在准备音频。",
+            )
+            if not reference_path.is_file():
+                raise RuntimeError("角色参考音频不存在，请重新上传角色音色。")
+
+            gpu = get_gpu_info()
+            device = "cuda" if gpu.get("cuda_available") else "cpu"
+            fp16 = "True" if gpu.get("cuda_available") else "False"
+
+            if source_is_vocal:
+                vocal_path = job_dir / "source-vocal.wav"
+                run_command(
+                    job_id,
+                    [
+                        "ffmpeg", "-y", "-i", str(source_path), "-vn",
+                        "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le",
+                        str(vocal_path),
+                    ],
+                    stage="preparing",
+                )
+                instrumental_path = None
+            else:
+                update_job(
+                    job_id,
+                    stage="separating",
+                    progress=18,
+                    message="Demucs 正在分离人声和伴奏。",
+                )
+                separation_dir = job_dir / "separated"
+                run_command(
+                    job_id,
+                    [
+                        sys.executable, "-m", "demucs",
+                        "--two-stems=vocals",
+                        "-n", DEMUCS_MODEL,
+                        "--device", device,
+                        "--shifts", "1",
+                        "-o", str(separation_dir),
+                        str(source_path),
+                    ],
+                    stage="separating",
+                )
+                vocal_candidates = list(separation_dir.rglob("vocals.wav"))
+                instrumental_candidates = list(separation_dir.rglob("no_vocals.wav"))
+                if not vocal_candidates or not instrumental_candidates:
+                    raise RuntimeError("Demucs 没有生成预期的人声/伴奏文件。")
+                vocal_path = vocal_candidates[0]
+                instrumental_path = instrumental_candidates[0]
+
+            update_job(
+                job_id,
+                stage="converting",
+                progress=42,
+                message="Seed-VC 正在转换歌声音色。",
+            )
+            converted_dir = job_dir / "converted"
+            run_command(
+                job_id,
+                [
+                    sys.executable,
+                    str(SEEDVC_DIR / "inference.py"),
+                    "--source", str(vocal_path),
+                    "--target", str(reference_path),
+                    "--output", str(converted_dir),
+                    "--diffusion-steps", str(diffusion_steps),
+                    "--length-adjust", "1.0",
+                    "--inference-cfg-rate", "0.7",
+                    "--f0-condition", "True",
+                    "--auto-f0-adjust", "False",
+                    "--semi-tone-shift", str(pitch_shift),
+                    "--fp16", fp16,
+                ],
+                cwd=SEEDVC_DIR,
+                stage="converting",
+            )
+            converted_candidates = sorted(
+                converted_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime
+            )
+            if not converted_candidates:
+                raise RuntimeError("Seed-VC 没有生成 WAV 输出文件。")
+            converted_vocal = converted_candidates[-1]
+
+            update_job(
+                job_id,
+                stage="mixing",
+                progress=85,
+                message="正在与原伴奏混音并导出。",
+            )
+            wav_output = job_dir / "cover.wav"
+            if instrumental_path is not None:
+                mix_filter = (
+                    "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[inst];"
+                    "[1:a]aformat=sample_rates=44100:channel_layouts=stereo[voc];"
+                    "[inst][voc]amix=inputs=2:duration=longest:dropout_transition=2:"
+                    "normalize=0,alimiter=limit=0.95[out]"
+                )
+                run_command(
+                    job_id,
+                    [
+                        "ffmpeg", "-y",
+                        "-i", str(instrumental_path),
+                        "-i", str(converted_vocal),
+                        "-filter_complex", mix_filter,
+                        "-map", "[out]",
+                        "-ar", "44100", "-ac", "2",
+                        "-c:a", "pcm_s24le",
+                        str(wav_output),
+                    ],
+                    stage="mixing",
+                )
+            else:
+                run_command(
+                    job_id,
+                    [
+                        "ffmpeg", "-y", "-i", str(converted_vocal),
+                        "-af", "alimiter=limit=0.95",
+                        "-ar", "44100", "-ac", "2",
+                        "-c:a", "pcm_s24le",
+                        str(wav_output),
+                    ],
+                    stage="mixing",
+                )
+
+            if output_format == "mp3":
+                final_output = job_dir / "cover.mp3"
+                run_command(
+                    job_id,
+                    [
+                        "ffmpeg", "-y", "-i", str(wav_output),
+                        "-codec:a", "libmp3lame", "-b:a", "320k",
+                        str(final_output),
+                    ],
+                    stage="exporting",
+                )
+            else:
+                final_output = wav_output
+
+            update_job(
+                job_id,
+                status="completed",
+                stage="completed",
+                progress=100,
+                message="翻唱生成完成，可以试听和下载。",
+                output_path=str(final_output),
+                output_format=output_format,
+                download_url=f"/api/jobs/{job_id}/download",
+            )
+    except Exception as exc:
+        add_log(job_id, f"ERROR: {exc}")
+        update_job(
+            job_id,
+            status="failed",
+            stage="failed",
+            progress=0,
+            message="生成失败，请检查任务日志。",
+            error=str(exc),
+        )
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="任务不存在或服务重启后任务记录已清空。")
+        return {key: value for key, value in job.items() if key != "output_path"}
+
+
+@app.get("/api/jobs/{job_id}/download")
+def download_job(job_id: str) -> FileResponse:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        output_path = Path(job["output_path"]) if job and job.get("output_path") else None
+        output_format = job.get("output_format", "mp3") if job else "mp3"
+        display_name = job.get("filename", "cover") if job else "cover"
+    if not job or job.get("status") != "completed" or output_path is None or not output_path.is_file():
+        raise HTTPException(status_code=404, detail="成品尚未生成。")
+    media_type = "audio/mpeg" if output_format == "mp3" else "audio/wav"
+    return FileResponse(
+        output_path,
+        media_type=media_type,
+        filename=f"{PROFILE_NAME}_{display_name}.{output_format}",
+    )

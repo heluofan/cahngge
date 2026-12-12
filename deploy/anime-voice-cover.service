@@ -1,0 +1,16 @@
+[Unit]
+Description=Anime Voice Cover Studio
+After=network.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/opt/cahngge
+Environment=PYTHONUNBUFFERED=1
+Environment=CUDA_VISIBLE_DEVICES=0
+ExecStart=/opt/cahngge/.venv/bin/uvicorn backend.app:app --host 127.0.0.1 --port 8088
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
