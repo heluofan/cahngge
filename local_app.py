@@ -212,6 +212,10 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
                 look_for_keys=True,
                 compress=True,
             )
+        except paramiko.AuthenticationException as exc:
+            raise RuntimeError(
+                "SSH 身份验证失败。请检查用户名、密码、私钥路径，或确认本机 ssh-agent 已加载正确密钥。"
+            ) from exc
         except paramiko.BadHostKeyException as exc:
             raise RuntimeError(
                 "SSH 主机指纹与本机 known_hosts 中保存的记录不一致。为防止连接到冒充服务器的主机，已拒绝连接；请核实服务器指纹后再处理 known_hosts。"
@@ -226,10 +230,6 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
                 ) from exc
             raise RuntimeError(
                 "SSH 握手失败：" + str(exc) + "。请检查端口、网络和服务器 SSH 配置。"
-            ) from exc
-        except paramiko.AuthenticationException as exc:
-            raise RuntimeError(
-                "SSH 身份验证失败。请检查用户名、密码、私钥路径，或确认本机 ssh-agent 已加载正确密钥。"
             ) from exc
 
         home_output, _ = _exec(client, 'printf "%s" "$HOME"', timeout=20)
