@@ -338,7 +338,7 @@ async def create_conversion(
         raise HTTPException(status_code=400, detail="扩散步数范围为 20 到 60。")
     if output_format not in {"wav", "mp3"}:
         raise HTTPException(status_code=400, detail="输出格式仅支持 WAV 或 MP3。")
-    if not (SEEDVC_DIR / "inference.py").is_file():
+    if engine == "seedvc" and not (SEEDVC_DIR / "inference.py").is_file():
         raise HTTPException(
             status_code=503,
             detail="Seed-VC 尚未安装。请在服务器执行 bash scripts/install.sh。",
@@ -467,7 +467,7 @@ def process_job(
                 job_id,
                 stage="converting",
                 progress=42,
-                message="Seed-VC 正在转换歌声音色。",
+                message="RVC 正在转换歌声音色。" if engine == "rvc" else "Seed-VC 正在转换歌声音色。",
             )
             if engine == "rvc":
                 converted_vocal = job_dir / "converted-vocal.wav"
