@@ -218,6 +218,26 @@ def assert_audio_present(
     return levels
 
 
+def calculate_vocal_gain_db(
+    source_levels: dict[str, float],
+    converted_levels: dict[str, float],
+) -> float:
+    """Match converted-vocal loudness to the extracted source, with a vocal-forward offset."""
+    mean_loss = source_levels["mean_db"] - converted_levels["mean_db"]
+    peak_loss = source_levels["peak_db"] - converted_levels["peak_db"]
+    if mean_loss > 24.0 and peak_loss > 15.0:
+        raise RuntimeError(
+            "音色转换输出的人声远低于原始人声："
+            f"平均音量差 {mean_loss:.1f} dB、峰值差 {peak_loss:.1f} dB。"
+            "转换结果疑似接近静音，已停止导出；请检查 RVC/Seed-VC 模型和转换日志。"
+        )
+
+    target_mean_db = source_levels["mean_db"] + 3.0
+    requested_gain_db = target_mean_db - converted_levels["mean_db"]
+    # Do not amplify by an unlimited amount: that would also raise conversion noise.
+    return round(max(-18.0, min(12.0, requested_gain_db)), 1)
+
+
 def safe_stem(filename: str) -> str:
     stem = Path(filename or "audio").stem
     stem = re.sub(r"[^0-9A-Za-z一-龥ぁ-んァ-ン_-]+", "_", stem).strip("_")
@@ -646,11 +666,13 @@ def process_job(
                     raise RuntimeError("Demucs 没有生成预期的人声/伴奏文件。")
                 vocal_path = vocal_candidates[0]
                 instrumental_path = instrumental_candidates[0]
-                assert_audio_present(job_id, "Demucs 分离人声", vocal_path)
-                log_audio_diagnostics(job_id, "Demucs 分离伴奏", instrumental_path)
+                source_vocal_levels = assert_audio_present(job_id, "Demucs 分离人声", vocal_path)
+                instrumental_levels = log_audio_diagnostics(job_id, "Demucs 分离伴奏", instrumental_path)
 
             if source_is_vocal:
-                assert_audio_present(job_id, "输入纯人声", vocal_path)
+                instrumental_levels = None
+                source_vocal_levels = assert_audio_present(job_id, "输入纯人声", vocal_path)
+            source_vocal_duration = probe_duration(vocal_path)
 
             update_job(
                 job_id,
@@ -684,7 +706,7 @@ def process_job(
                 )
                 if not converted_vocal.is_file():
                     raise RuntimeError("RVC 没有生成 WAV 输出文件。")
-                assert_audio_present(job_id, "RVC 转换人声", converted_vocal)
+                converted_vocal_levels = assert_audio_present(job_id, "RVC 转换人声", converted_vocal)
             else:
                 converted_dir = job_dir / "converted"
                 run_command(
@@ -712,7 +734,24 @@ def process_job(
                 if not converted_candidates:
                     raise RuntimeError("Seed-VC 没有生成 WAV 输出文件。")
                 converted_vocal = converted_candidates[-1]
-                assert_audio_present(job_id, "Seed-VC 转换人声", converted_vocal)
+                converted_vocal_levels = assert_audio_present(job_id, "Seed-VC 转换人声", converted_vocal)
+
+            converted_duration = probe_duration(converted_vocal)
+            duration_tolerance = max(1.5, source_vocal_duration * 0.015)
+            if abs(converted_duration - source_vocal_duration) > duration_tolerance:
+                raise RuntimeError(
+                    "转换后人声时长与原始人声不匹配："
+                    f"原始 {source_vocal_duration:.2f}s，转换后 {converted_duration:.2f}s。"
+                    "为避免伴奏继续播放而人声提前结束，已停止导出。"
+                )
+
+            vocal_gain_db = calculate_vocal_gain_db(source_vocal_levels, converted_vocal_levels)
+            add_log(
+                job_id,
+                f"[人声混音] 原始人声均值 {source_vocal_levels['mean_db']:.1f}dB，"
+                f"转换人声均值 {converted_vocal_levels['mean_db']:.1f}dB，"
+                f"自动补偿 {vocal_gain_db:+.1f}dB；伴奏启用人声侧链闪避。",
+            )
 
             update_job(
                 job_id,
@@ -724,9 +763,15 @@ def process_job(
             if instrumental_path is not None:
                 mix_filter = (
                     "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[inst];"
-                    "[1:a]aformat=sample_rates=44100:channel_layouts=stereo[voc];"
-                    "[inst][voc]amix=inputs=2:duration=longest:dropout_transition=2:"
-                    "normalize=0,alimiter=limit=0.95[out]"
+                    f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                    f"volume={vocal_gain_db:.1f}dB,"
+                    f"apad=whole_dur={source_vocal_duration:.3f},"
+                    f"atrim=duration={source_vocal_duration:.3f},asplit=2[voc_sc][voc];"
+                    "[inst][voc_sc]sidechaincompress=threshold=0.012:ratio=3:"
+                    "attack=15:release=250:makeup=1:link=average[ducked];"
+                    "[ducked][voc]amix=inputs=2:duration=first:dropout_transition=2:"
+                    "normalize=0,alimiter=limit=0.95,"
+                    "loudnorm=I=-16:TP=-1.5:LRA=11[out]"
                 )
                 run_command(
                     job_id,
@@ -737,6 +782,7 @@ def process_job(
                         "-filter_complex", mix_filter,
                         "-map", "[out]",
                         "-ar", "44100", "-ac", "2",
+                        "-t", f"{source_vocal_duration:.3f}",
                         "-c:a", "pcm_s24le",
                         str(wav_output),
                     ],
@@ -747,15 +793,22 @@ def process_job(
                     job_id,
                     [
                         "ffmpeg", "-y", "-i", str(converted_vocal),
-                        "-af", "alimiter=limit=0.95",
+                        "-af",
+                        (
+                            f"volume={vocal_gain_db:.1f}dB,"
+                            f"apad=whole_dur={source_vocal_duration:.3f},"
+                            f"atrim=duration={source_vocal_duration:.3f},"
+                            "alimiter=limit=0.95,loudnorm=I=-16:TP=-1.5:LRA=11"
+                        ),
                         "-ar", "44100", "-ac", "2",
+                        "-t", f"{source_vocal_duration:.3f}",
                         "-c:a", "pcm_s24le",
                         str(wav_output),
                     ],
                     stage="mixing",
                 )
 
-            log_audio_diagnostics(job_id, "最终混音", wav_output)
+            assert_audio_present(job_id, "最终混音", wav_output)
 
             if output_format == "mp3":
                 final_output = job_dir / "cover.mp3"
@@ -770,6 +823,8 @@ def process_job(
                 )
             else:
                 final_output = wav_output
+
+            assert_audio_present(job_id, "最终导出", final_output)
 
             destination_dir.mkdir(parents=True, exist_ok=True)
             saved_output = destination_dir / (
