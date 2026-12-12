@@ -1,0 +1,2 @@
+# 这些脚本会通过 SFTP 上传到 Linux 服务器执行，必须保持 LF 换行。
+*.sh text eol=lf

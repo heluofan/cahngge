@@ -4,16 +4,29 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-  if command -v apt-get >/dev/null 2>&1; then
-    SUDO=""
-    if [[ "${EUID}" -ne 0 ]]; then SUDO="sudo"; fi
-    $SUDO apt-get update
-    $SUDO apt-get install -y ffmpeg git build-essential libsndfile1 python3-venv python3-dev
-  else
+MISSING=""
+for tool in ffmpeg ffprobe git; do
+  command -v "$tool" >/dev/null 2>&1 || MISSING="$MISSING $tool"
+done
+
+if [[ -n "$MISSING" ]]; then
+  echo "检测到缺少系统命令：$MISSING"
+  if ! command -v apt-get >/dev/null 2>&1; then
     echo "Please install FFmpeg, Git, build-essential and libsndfile manually." >&2
     exit 1
   fi
+  SUDO=""
+  if [[ "${EUID}" -ne 0 ]]; then SUDO="sudo"; fi
+  # 部署代理通过 SSH 非交互执行，没有 TTY：必须用 -n，否则会卡在密码提示上。
+  if [[ -n "$SUDO" ]] && ! $SUDO -n true >/dev/null 2>&1; then
+    echo "当前用户无法免密码执行 sudo，无法自动安装系统依赖。" >&2
+    echo "请在服务器终端用有 sudo 权限的账号执行一次：" >&2
+    echo "  sudo apt-get update && sudo apt-get install -y ffmpeg git build-essential libsndfile1 python3-venv python3-dev" >&2
+    echo "装完回到网页重新点击部署即可（这一步只需做一次）。" >&2
+    exit 1
+  fi
+  $SUDO ${SUDO:+-n} apt-get update
+  $SUDO ${SUDO:+-n} apt-get install -y ffmpeg git build-essential libsndfile1 python3-venv python3-dev
 fi
 
 PYTHON_BIN="${PYTHON_BIN:-}"
@@ -71,7 +84,9 @@ chmod 600 .env
 echo "Private .env configuration is ready; existing values are preserved."
 
 if [[ ! -d third_party/seed-vc/.git ]]; then
-  git clone --depth 1 https://github.com/Plachtaa/seed-vc.git third_party/seed-vc
+  # shellcheck source=scripts/lib_git.sh
+  source "$ROOT/scripts/lib_git.sh"
+  clone_with_mirror https://github.com/Plachtaa/seed-vc.git third_party/seed-vc
 else
   echo "Seed-VC checkout already exists; leaving it unchanged."
 fi

@@ -107,6 +107,7 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
 .format-options { display: flex; gap: 8px; margin-top: 12px; }.format-options label { flex: 1; cursor: pointer; }.format-options input { display: none; }.format-options label span { display: block; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; }.format-options input:checked + span { border-color: rgba(242,138,183,.5); background: rgba(242,138,183,.08); }.format-options b { font-size: 10px; display: block; }.format-options small { color: var(--muted); font-size: 8px; }
 .rights-row { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 15px; }
 .button-footnote { text-align: center; color: #7d798d; font-size: 9px; margin: 10px 0 0; }
+.convert-hint { color: #e0b072; font-size: 10px; margin-top: 8px; line-height: 1.5; }
 .progress-panel, .result-panel { margin-top: 16px; }.progress-percent { margin-left: auto; color: var(--pink); font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .progress-track { height: 7px; background: #343140; border-radius: 10px; overflow: hidden; }.progress-track span { display: block; width: 0; height: 100%; background: linear-gradient(90deg,#ed8eb7,#a8dcca); border-radius: inherit; transition: width .5s ease; }
 .pipeline-steps { display: flex; justify-content: space-between; margin-top: 12px; color: #777487; font-size: 9px; }.pipeline-steps span.active { color: var(--mint); }.pipeline-steps span.done { color: var(--pink); }

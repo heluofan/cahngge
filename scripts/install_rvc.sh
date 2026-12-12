@@ -25,7 +25,9 @@ fi
 
 mkdir -p third_party
 if [[ ! -d "$RVC_DIR/.git" ]]; then
-  git clone --depth 1 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git "$RVC_DIR"
+  # shellcheck source=scripts/lib_git.sh
+  source "$ROOT/scripts/lib_git.sh"
+  clone_with_mirror https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git "$RVC_DIR"
 else
   echo "RVC checkout already exists; leaving it unchanged."
 fi
@@ -52,6 +54,29 @@ print("CUDA available:", torch.cuda.is_available())
 if torch.cuda.is_available():
     print("GPU:", torch.cuda.get_device_name(0))
 PY
+
+# RVC 的 cli.py 用 `from infer...` 导入，需要把仓库根目录放进 sys.path，
+# 否则会报 "No module named 'infer'" 或连带的 torch 导入错误。
+RVC_SITE="$("$ROOT/.venv-rvc/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+printf '%s\n' "$RVC_DIR" > "$RVC_SITE/cahngge_rvc.pth"
+
+# HuBERT 与 rmvpe 权重不在仓库里，缺了会报 "Transformers HuBERT model not found"。
+if [[ ! -f "$RVC_DIR/assets/hubert_base/config.json" || ! -f "$RVC_DIR/assets/rmvpe/rmvpe.pt" ]]; then
+  echo "Downloading RVC runtime assets (HuBERT + rmvpe) via HuggingFace mirror..."
+  mkdir -p "$RVC_DIR/assets/hubert_base" "$RVC_DIR/assets/rmvpe"
+  HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}" "$ROOT/.venv-rvc/bin/python" - "$RVC_DIR/assets" <<'PY' || echo "WARNING: asset download failed; RVC conversion will not work until HuBERT/rmvpe are present."
+import os, sys
+from huggingface_hub import hf_hub_download, snapshot_download
+
+root = sys.argv[1]
+snapshot_download(
+    "facebook/hubert-base-ls960",
+    local_dir=os.path.join(root, "hubert_base"),
+    allow_patterns=["config.json", "preprocessor_config.json", "pytorch_model.bin"],
+)
+print("rmvpe:", hf_hub_download("lj1995/VoiceConversionWebUI", "rmvpe.pt", local_dir=os.path.join(root, "rmvpe")))
+PY
+fi
 
 echo
 echo "RVC runtime installed."

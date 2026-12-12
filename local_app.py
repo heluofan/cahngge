@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import posixpath
 import re
 import shlex
+import socket
 import socketserver
 import threading
 import time
@@ -24,7 +26,8 @@ from starlette.background import BackgroundTask
 ROOT = Path(__file__).resolve().parent
 FRONTEND_DIR = ROOT / "frontend"
 LOCAL_HOST = "127.0.0.1"
-LOCAL_PORT = 8765
+# Windows 上 8704-8803 可能被 Hyper-V/WSL 保留，允许用环境变量覆盖监听端口。
+LOCAL_PORT = int(os.getenv("CAHNGGE_LOCAL_PORT", "8765"))
 DEPLOY_AGENT_PORT = 8099
 APP_PORT = 8088
 BOOTSTRAP_URL = "https://github.com/heluofan/cahngge"
@@ -279,7 +282,7 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
             "DEPLOY_AGENT_ROOT": deploy_root,
             "DEPLOY_AGENT_BIND": "127.0.0.1",
             "DEPLOY_AGENT_PORT": str(DEPLOY_AGENT_PORT),
-            "DEPLOY_AGENT_CORS_ORIGINS": "http://127.0.0.1:8765,http://localhost:8765",
+            "DEPLOY_AGENT_CORS_ORIGINS": f"http://127.0.0.1:{LOCAL_PORT},http://localhost:{LOCAL_PORT}",
         }
         env_prefix = " ".join(
             key + "=" + shlex.quote(value) for key, value in assignments.items()

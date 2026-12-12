@@ -16,6 +16,8 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -28,7 +30,15 @@ from urllib.parse import parse_qs, urlparse
 
 AGENT_VERSION = "1.1.0"
 REPOSITORY = "https://github.com/heluofan/cahngge.git"
+REPO_SLUG = "heluofan/cahngge"
 BRANCH = "main"
+# 国内服务器直连 GitHub 经常握手失败（GnuTLS recv error），按顺序回退到镜像前缀。
+DEFAULT_GIT_PROXIES = [
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://hub.gitmirror.com/",
+    "https://ghproxy.net/",
+]
 DEPLOY_ROOT = Path(os.getenv("DEPLOY_AGENT_ROOT", "/data/heluofan")).expanduser().resolve()
 TOKEN_FILE = Path(
     os.getenv(
@@ -209,6 +219,229 @@ def normalize_remote(value: str) -> str:
     return value.strip().removesuffix(".git").rstrip("/").lower()
 
 
+# 系统工具搜索目录：非交互 SSH 的 PATH 往往很短，conda / ~/.local/bin 里的 ffmpeg 常被漏掉。
+TOOL_SEARCH_DIRS = [
+    "~/.local/bin",
+    "~/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/snap/bin",
+    "/opt/conda/bin",
+    "/opt/homebrew/bin",
+    "~/miniconda3/bin",
+    "~/anaconda3/bin",
+    "~/miniforge3/bin",
+    "~/mambaforge/bin",
+]
+CONDA_ROOTS = ("miniconda3", "anaconda3", "miniforge3", "mambaforge", "micromamba")
+FFMPEG_STATIC_URL = (
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
+    "ffmpeg-master-latest-linux64-gpl.tar.xz"
+)
+
+
+def candidate_tool_dirs() -> list[Path]:
+    dirs = [Path(item).expanduser() for item in TOOL_SEARCH_DIRS]
+    for name in CONDA_ROOTS:
+        root = Path.home() / name
+        envs = root / "envs"
+        if envs.is_dir():
+            try:
+                dirs.extend(sorted(item / "bin" for item in envs.iterdir() if item.is_dir()))
+            except OSError:
+                pass
+        dirs.append(root / "bin")
+    return dirs
+
+
+def locate_tool(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    for directory in candidate_tool_dirs():
+        candidate = directory / name
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def download_static_ffmpeg(job_id: str) -> str | None:
+    """无 root 权限时，把静态 FFmpeg 装到 ~/.local/bin。"""
+    bin_dir = Path.home() / ".local" / "bin"
+    install_root = Path.home() / ".local" / "ffmpeg"
+    archive = Path(tempfile.gettempdir()) / "cahngge-ffmpeg.tar.xz"
+    sources = [FFMPEG_STATIC_URL] + [prefix + FFMPEG_STATIC_URL for prefix in git_proxies()]
+    for source in sources:
+        add_log(job_id, "尝试下载静态 FFmpeg：" + source)
+        try:
+            with urllib.request.urlopen(source, timeout=120) as response, archive.open("wb") as handle:
+                shutil.copyfileobj(response, handle, 1024 * 1024)
+        except Exception as exc:  # noqa: BLE001 - 网络问题一律回退下一个地址
+            add_log(job_id, "下载失败：" + str(exc))
+            archive.unlink(missing_ok=True)
+            continue
+        try:
+            shutil.rmtree(install_root, ignore_errors=True)
+            install_root.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(archive, "r:xz") as bundle:
+                try:
+                    bundle.extractall(install_root, filter="data")
+                except TypeError:
+                    bundle.extractall(install_root)
+        except Exception as exc:  # noqa: BLE001
+            add_log(job_id, "解压失败：" + str(exc))
+            archive.unlink(missing_ok=True)
+            continue
+        archive.unlink(missing_ok=True)
+        found: dict[str, Path] = {}
+        for item in install_root.rglob("*"):
+            if item.is_file() and item.name in {"ffmpeg", "ffprobe"}:
+                found.setdefault(item.name, item)
+        if {"ffmpeg", "ffprobe"} - set(found):
+            add_log(job_id, "压缩包里没有找到 ffmpeg/ffprobe。")
+            continue
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        for name, path in found.items():
+            link = bin_dir / name
+            link.unlink(missing_ok=True)
+            link.symlink_to(path)
+            link.chmod(0o755)
+        add_log(job_id, "静态 FFmpeg 已安装：" + str(bin_dir / "ffmpeg"))
+        return str(bin_dir)
+    return None
+
+
+def ensure_system_toolchain(job_id: str) -> None:
+    """确保 ffmpeg / ffprobe 可用：先找现成的，再试免密 sudo，最后装静态版本。"""
+    current_path = os.environ.get("PATH", "")
+    add_log(job_id, "服务器 PATH：" + current_path)
+    for tool in ("git", "bash", "ffmpeg", "ffprobe"):
+        add_log(job_id, tool + " -> " + (locate_tool(tool) or "未找到"))
+    for tool in ("python3.10", "python3.11", "python3.12", "python3", "nvidia-smi"):
+        add_log(job_id, tool + " -> " + (locate_tool(tool) or "未找到"))
+
+    if not (locate_tool("ffmpeg") and locate_tool("ffprobe")):
+        if shutil.which("apt-get"):
+            add_log(job_id, "尝试免密 sudo 安装 ffmpeg。")
+            for command in (
+                ["sudo", "-n", "apt-get", "update"],
+                ["sudo", "-n", "apt-get", "install", "-y", "ffmpeg"],
+            ):
+                result = subprocess.run(
+                    command, capture_output=True, text=True, timeout=900
+                )
+                add_log(job_id, "$ " + shlex.join(command) + " -> 退出码 " + str(result.returncode))
+                output = (result.stdout or "") + (result.stderr or "")
+                if output.strip():
+                    add_log(job_id, output.strip()[-800:])
+                if result.returncode != 0:
+                    break
+        if not (locate_tool("ffmpeg") and locate_tool("ffprobe")):
+            add_log(job_id, "免密 sudo 不可用，改为下载静态 FFmpeg（不需要 root）。")
+            download_static_ffmpeg(job_id)
+
+    extra_dirs: list[str] = []
+    for tool in ("ffmpeg", "ffprobe"):
+        found = locate_tool(tool)
+        if not found:
+            continue
+        directory = str(Path(found).parent)
+        if directory not in current_path.split(":") and directory not in extra_dirs:
+            extra_dirs.append(directory)
+    if extra_dirs:
+        os.environ["PATH"] = ":".join(extra_dirs + [current_path])
+        add_log(job_id, "已把工具目录加入 PATH：" + ":".join(extra_dirs))
+
+    if not (locate_tool("ffmpeg") and locate_tool("ffprobe")):
+        raise RuntimeError(
+            "服务器缺少 ffmpeg/ffprobe，且自动安装失败。请让管理员执行一次："
+            "sudo apt-get install -y ffmpeg"
+        )
+
+
+def git_proxies() -> list[str]:
+    """镜像前缀列表，可用 DEPLOY_GIT_PROXIES 以逗号分隔覆盖。"""
+    override = os.getenv("DEPLOY_GIT_PROXIES", "").strip()
+    raw = override.split(",") if override else list(DEFAULT_GIT_PROXIES)
+    proxies: list[str] = []
+    for item in raw:
+        prefix = item.strip()
+        if prefix and prefix not in proxies:
+            proxies.append(prefix if prefix.endswith("/") else prefix + "/")
+    return proxies
+
+
+def git_sources() -> list[str]:
+    """按优先级返回克隆地址：先直连，再逐个镜像。"""
+    sources = [REPOSITORY]
+    for prefix in git_proxies():
+        candidate = prefix + REPOSITORY
+        if candidate not in sources:
+            sources.append(candidate)
+    return sources
+
+
+def is_our_repository(url: str) -> bool:
+    """兼容直连和镜像地址（镜像前缀里也带着原始 GitHub 链接）。"""
+    return REPO_SLUG in normalize_remote(url)
+
+
+def remember_origin(target: Path, source: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(target), "remote", "set-url", "origin", source],
+        capture_output=True,
+        text=True,
+    )
+
+
+def clone_with_fallback(job_id: str, target: Path) -> None:
+    failures: list[str] = []
+    for source in git_sources():
+        try:
+            run_step(
+                job_id,
+                "从 GitHub 克隆项目",
+                ["git", "clone", "--depth", "1", "--branch", BRANCH, source, str(target)],
+                DEPLOY_ROOT,
+                timeout_seconds=30 * 60,
+            )
+        except RuntimeError as exc:
+            failures.append(source + " -> " + str(exc))
+            add_log(job_id, "该地址不可用，切换下一个镜像：" + source)
+            shutil.rmtree(target, ignore_errors=True)
+            continue
+        if source != REPOSITORY:
+            add_log(job_id, "已通过镜像地址克隆成功：" + source)
+        remember_origin(target, source)
+        return
+    raise RuntimeError("从 GitHub 及所有镜像克隆项目均失败：" + " | ".join(failures[-3:]))
+
+
+def fetch_with_fallback(job_id: str, target: Path) -> None:
+    failures: list[str] = []
+    for source in git_sources():
+        try:
+            run_step(
+                job_id,
+                "更新 GitHub 项目",
+                ["git", "fetch", "--depth", "1", source, BRANCH],
+                target,
+                timeout_seconds=30 * 60,
+            )
+        except RuntimeError as exc:
+            failures.append(source + " -> " + str(exc))
+            add_log(job_id, "该地址不可用，切换下一个镜像：" + source)
+            continue
+        remember_origin(target, source)
+        run_step(job_id, "快进更新项目", ["git", "merge", "--ff-only", "FETCH_HEAD"], target)
+        return
+    raise RuntimeError("从 GitHub 及所有镜像拉取更新均失败：" + " | ".join(failures[-3:]))
+
+
 def prepare_repository(job_id: str, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and target.is_symlink():
@@ -219,7 +452,7 @@ def prepare_repository(job_id: str, target: Path) -> None:
             capture_output=True,
             text=True,
         )
-        if remote.returncode != 0 or normalize_remote(remote.stdout) != normalize_remote(REPOSITORY):
+        if remote.returncode != 0 or not is_our_repository(remote.stdout):
             raise ValueError("目标目录已有 Git 仓库，但不是 cahngge 项目；为避免覆盖，已停止。")
         status = subprocess.run(
             ["git", "-C", str(target), "status", "--porcelain"],
@@ -230,17 +463,11 @@ def prepare_repository(job_id: str, target: Path) -> None:
             raise RuntimeError("无法检查目标仓库状态。")
         if status.stdout.strip():
             raise ValueError("目标仓库存在未提交修改；为避免覆盖你的代码，已停止更新。")
-        run_step(job_id, "更新 GitHub 项目", ["git", "fetch", "--depth", "1", "origin", BRANCH], target)
-        run_step(job_id, "快进更新项目", ["git", "merge", "--ff-only", "FETCH_HEAD"], target)
+        fetch_with_fallback(job_id, target)
         return
     if target.exists() and any(target.iterdir()):
         raise ValueError("目标文件夹不是空文件夹，也不是 cahngge Git 仓库；为避免覆盖已有文件，已停止。")
-    run_step(
-        job_id,
-        "从 GitHub 克隆项目",
-        ["git", "clone", "--depth", "1", "--branch", BRANCH, REPOSITORY, str(target)],
-        DEPLOY_ROOT,
-    )
+    clone_with_fallback(job_id, target)
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -254,6 +481,23 @@ def read_env_file(path: Path) -> dict[str, str]:
         key, value = line.split("=", 1)
         values[key.strip()] = value.strip().strip("\"'")
     return values
+
+
+def ensure_rvc_python_wrapper(target: Path) -> str:
+    """backend/app.py 对 RVC_PYTHON 调用了 .resolve()，会把 .venv-rvc/bin/python
+    这个符号链接解析成 uv 的基础解释器，于是 RVC 子进程看不到 venv 里的 torch，
+    报 "No module named 'torch'"。这里生成一个普通文件包装脚本，resolve 后仍是它自己。
+    """
+    venv_python = target / ".venv-rvc" / "bin" / "python"
+    if not venv_python.exists():
+        return ""
+    wrapper = target / ".venv-rvc" / "bin" / "python-cahngge"
+    wrapper.write_text(
+        "#!/bin/sh\nexec " + shlex.quote(str(venv_python)) + ' "$@"\n',
+        encoding="utf-8",
+    )
+    os.chmod(wrapper, 0o755)
+    return str(wrapper)
 
 
 def write_app_environment(target: Path, gpu_id: int) -> str:
@@ -279,6 +523,9 @@ def write_app_environment(target: Path, gpu_id: int) -> str:
         "PORT=" + shlex.quote(values["PORT"]),
         "GPU_ID=" + shlex.quote(values["GPU_ID"]),
     ]
+    rvc_python = ensure_rvc_python_wrapper(target)
+    if rvc_python:
+        ordered.append("RVC_PYTHON=" + shlex.quote(rvc_python))
     env_path.write_text("\n".join(ordered) + "\n", encoding="utf-8")
     os.chmod(env_path, 0o600)
     return api_token
@@ -301,6 +548,7 @@ def write_user_service(target: Path) -> Path:
             "Restart=on-failure",
             "RestartSec=5",
             "Environment=PYTHONUNBUFFERED=1",
+            "Environment=PATH=" + os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "UMask=0077",
             "",
             "[Install]",
@@ -342,6 +590,28 @@ def process_belongs_to_target(pid: int, target: Path) -> bool:
         return False
 
 
+def find_app_pids(target: Path) -> list[int]:
+    """按 cwd + 命令行扫描，找出属于本项目的翻唱 API 进程（不依赖 api.pid）。"""
+    wanted = target.resolve()
+    pids: list[int] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            cwd = Path(os.readlink(entry / "cwd")).resolve()
+        except OSError:
+            continue
+        if cwd != wanted:
+            continue
+        try:
+            cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            continue
+        if "uvicorn" in cmdline and "backend.app:app" in cmdline:
+            pids.append(int(entry.name))
+    return pids
+
+
 def start_application(job_id: str, target: Path, api_token: str) -> None:
     systemctl = shutil.which("systemctl")
     unit_path = write_user_service(target)
@@ -380,14 +650,23 @@ def start_application(job_id: str, target: Path, api_token: str) -> None:
                 old_pid = int(pid_path.read_text(encoding="utf-8").strip())
             except (OSError, ValueError):
                 pass
+            # api.pid 可能丢失或过期，再按 cwd 扫一遍 /proc，确认进程确实属于本项目。
+            stale_pids: list[int] = []
             if old_pid is not None and process_belongs_to_target(old_pid, target):
-                try:
-                    os.kill(old_pid, 15)
-                    deadline = time.monotonic() + 15
-                    while time.monotonic() < deadline and port_is_open(APP_PORT):
-                        time.sleep(0.5)
-                except ProcessLookupError:
-                    pass
+                stale_pids.append(old_pid)
+            for pid in find_app_pids(target):
+                if pid not in stale_pids:
+                    stale_pids.append(pid)
+            if stale_pids:
+                for pid in stale_pids:
+                    try:
+                        os.kill(pid, 15)
+                    except ProcessLookupError:
+                        pass
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and port_is_open(APP_PORT):
+                    time.sleep(0.5)
+                add_log(job_id, "已停止旧的翻唱 API 进程：" + ", ".join(str(p) for p in stale_pids))
             else:
                 raise RuntimeError(
                     "翻唱 API 已在端口 "
@@ -531,14 +810,19 @@ def run_deployment(job_id: str, target: Path, gpu_id: int, accept_model_terms: b
             raise RuntimeError("服务器没有安装 Git。")
         if not shutil.which("bash"):
             raise RuntimeError("服务器没有安装 bash。")
+        ensure_system_toolchain(job_id)
         update_job(job_id, stage="repository", progress=10, message="正在准备项目目录。")
         prepare_repository(job_id, target)
 
+        mirror_env = {
+            "CAHNGGE_GIT_PROXIES": ",".join(git_proxies()),
+            "HF_ENDPOINT": os.getenv("HF_ENDPOINT", "https://hf-mirror.com"),
+        }
         update_job(job_id, stage="dependencies", progress=22, message="正在安装主环境、PyTorch 和 Seed-VC。")
-        run_step(job_id, "安装主环境和 Seed-VC", ["bash", "scripts/install.sh"], target)
+        run_step(job_id, "安装主环境和 Seed-VC", ["bash", "scripts/install.sh"], target, extra_env=mirror_env)
 
         update_job(job_id, stage="rvc_runtime", progress=57, message="正在安装 RVC CUDA 12.8 独立环境。")
-        run_step(job_id, "安装 RVC 运行环境", ["bash", "scripts/install_rvc.sh"], target)
+        run_step(job_id, "安装 RVC 运行环境", ["bash", "scripts/install_rvc.sh"], target, extra_env=mirror_env)
 
         if not accept_model_terms:
             raise ValueError("尚未确认非官方若叶睦社区模型使用条件，已停止模型下载。")

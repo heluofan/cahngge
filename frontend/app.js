@@ -221,7 +221,18 @@ function chooseCurrentRemoteFolder() {
   setMessage($("serverConnectionMessage"), "输出目录已设置为：工作区 / " + selectedOutputPath, false);
 }
 function updateConvertButton() {
-  $("convertBtn").disabled = !(serverConnected && sourceFile && profileReady && $("rightsConsent").checked);
+  const missing = [];
+  if (!serverConnected) missing.push("连接 GPU 服务器");
+  if (!sourceFile) missing.push("上传歌曲");
+  if (!profileReady) missing.push("等待角色模型就绪");
+  if (!$("rightsConsent").checked) missing.push("勾选下方授权声明");
+  const ready = missing.length === 0;
+  $("convertBtn").disabled = !ready;
+  const hint = $("convertHint");
+  if (hint) {
+    hint.textContent = ready ? "" : "还不能开始：请先" + missing.join("、");
+    hint.classList.toggle("hidden", ready);
+  }
   $("saveProfileBtn").disabled = !(serverConnected && referenceFile && $("referenceConsent").checked);
 }
 async function refreshHealth() {
@@ -889,6 +900,33 @@ async function disconnectSshServer() {
   $("disconnectSshBtn").disabled = true;
   updateConvertButton();
 }
+async function restoreAppConnection() {
+  // SSH 隧道恢复后，从部署代理读出翻唱 API 密钥，自动恢复连接。
+  // 否则刷新页面后 serverConnected 一直是 false，"开始生成"按钮会永远灰着。
+  if (!deployAgentConnected || !serverBaseUrl) return;
+  try {
+    const response = await deployFetch("/health");
+    if (!response.ok) return;
+    const data = await response.json();
+    const token = data.api_token;
+    if (!token) return;
+    serverToken = token;
+    sessionStorage.setItem(SERVER_TOKEN_SESSION_KEY, token);
+    updateServerConnectionUi(true, "GPU 服务器已连接");
+    $("remoteFolderSection").classList.remove("hidden");
+    try {
+      await browseRemoteFolders(selectedOutputPath);
+    } catch {
+      selectedOutputPath = "outputs";
+      await browseRemoteFolders("outputs");
+    }
+    updateOutputFolderLabel();
+    await refreshHealth();
+    await refreshProfile();
+  } catch (error) {
+    // 自动恢复失败时保持手动连接入口可用，不打断页面。
+  }
+}
 async function initializeServerSettings() {
   initializeDeploySettings();
   updateOutputFolderLabel();
@@ -917,6 +955,7 @@ async function initializeServerSettings() {
     await testDeployAgentConnection();
     $("disconnectSshBtn").disabled = false;
     setMessage($("sshConnectionMessage"), "已恢复本机 SSH 隧道：" + status.username + "@" + status.host + ":" + status.port, false);
+    await restoreAppConnection();
   } catch (error) {
     setDeployAgentUi(false, error.message || "本机 SSH 会话不可用，请重新连接。");
   }

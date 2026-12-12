@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INSTALL_DIR="\${HOME}/.local/share/cahngge-deployer"
-CONFIG_DIR="\${HOME}/.config/cahngge-deployer"
+INSTALL_DIR="${HOME}/.local/share/cahngge-deployer"
+CONFIG_DIR="${HOME}/.config/cahngge-deployer"
 RAW_BASE="https://raw.githubusercontent.com/heluofan/cahngge/main"
-DEPLOY_ROOT="\${DEPLOY_AGENT_ROOT:-/data/heluofan}"
-AGENT_BIND="\${DEPLOY_AGENT_BIND:-127.0.0.1}"
-AGENT_PORT="\${DEPLOY_AGENT_PORT:-8099}"
-CORS_ORIGINS="\${DEPLOY_AGENT_CORS_ORIGINS:-https://heluofan.github.io}"
+DEPLOY_ROOT="${DEPLOY_AGENT_ROOT:-/data/heluofan}"
+AGENT_BIND="${DEPLOY_AGENT_BIND:-127.0.0.1}"
+AGENT_PORT="${DEPLOY_AGENT_PORT:-8099}"
+CORS_ORIGINS="${DEPLOY_AGENT_CORS_ORIGINS:-https://heluofan.github.io}"
 
 if [[ ! -d "$DEPLOY_ROOT" || ! -w "$DEPLOY_ROOT" ]]; then
   echo "Deployment root does not exist or is not writable: $DEPLOY_ROOT" >&2
@@ -28,7 +28,27 @@ if [[ -n "${DEPLOY_AGENT_SOURCE:-}" ]]; then
   fi
   install -m 600 "$DEPLOY_AGENT_SOURCE" "$INSTALL_DIR/deployer_agent.py"
 else
-  curl -fsSL "$RAW_BASE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"
+  # 直连 raw.githubusercontent.com 在国内常被中断，逐个镜像回退。
+  RAW_PROXIES="${CAHNGGE_GIT_PROXIES:-https://gh-proxy.com/,https://ghfast.top/,https://hub.gitmirror.com/,https://ghproxy.net/}"
+  RAW_CANDIDATES=("$RAW_BASE")
+  OLD_IFS="$IFS"; IFS=','
+  for RAW_PREFIX in $RAW_PROXIES; do
+    [[ -n "$RAW_PREFIX" ]] && RAW_CANDIDATES+=("${RAW_PREFIX}${RAW_BASE}")
+  done
+  IFS="$OLD_IFS"
+  FETCHED=0
+  for RAW_CANDIDATE in "${RAW_CANDIDATES[@]}"; do
+    echo "尝试下载 deployer_agent.py：$RAW_CANDIDATE"
+    if curl -fsSL "$RAW_CANDIDATE/scripts/deployer_agent.py" -o "$INSTALL_DIR/deployer_agent.py"; then
+      FETCHED=1
+      break
+    fi
+    echo "该地址不可用，切换下一个。" >&2
+  done
+  if [[ "$FETCHED" -ne 1 ]]; then
+    echo "deployer_agent.py 下载失败：所有地址均不可用。" >&2
+    exit 1
+  fi
   chmod 600 "$INSTALL_DIR/deployer_agent.py"
 fi
 "$PYTHON_BIN" -m py_compile "$INSTALL_DIR/deployer_agent.py"
@@ -111,6 +131,17 @@ if [[ "$STARTED" -ne 1 ]]; then
         sleep 1
       fi
     fi
+  fi
+  # pid 文件可能过期或丢失：如果端口仍被本项目自己的旧代理占着，按端口兜底清理，
+  # 否则新进程会因 "Address already in use" 启动失败。
+  if command -v ss >/dev/null 2>&1; then
+    for PORT_PID in $(ss -lntpH "sport = :$AGENT_PORT" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
+      [[ -n "$PORT_PID" ]] || continue
+      if tr '\0' ' ' < "/proc/$PORT_PID/cmdline" 2>/dev/null | grep -Fq "deployer_agent.py"; then
+        kill "$PORT_PID" 2>/dev/null || true
+        sleep 1
+      fi
+    done
   fi
   nohup /bin/bash "$INSTALL_DIR/run.sh" >> "$INSTALL_DIR/deployer.log" 2>&1 </dev/null &
   echo $! > "$PID_FILE"
