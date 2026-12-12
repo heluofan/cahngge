@@ -408,7 +408,12 @@ async def disconnect_ssh():
     return {"ok": True, "connected": False}
 
 
-async def proxy_request(request: Request, target_port: int, upstream_path: str):
+async def proxy_request(
+    request: Request,
+    target_port: int,
+    upstream_path: str,
+    buffer_body: bool = False,
+):
     with SESSION_LOCK:
         session = SESSION
     if session is None:
@@ -423,11 +428,12 @@ async def proxy_request(request: Request, target_port: int, upstream_path: str):
         if name.lower() in {"authorization", "content-type", "accept", "range"}
     }
     try:
+        body = await request.body() if buffer_body else request.stream()
         upstream_request = HTTP_CLIENT.build_request(
             request.method,
             upstream_url,
             headers=headers,
-            content=request.stream(),
+            content=body,
         )
         upstream = await HTTP_CLIENT.send(upstream_request, stream=True)
     except httpx.HTTPError as exc:
@@ -464,7 +470,13 @@ async def proxy_app_api(path: str, request: Request):
 
 @app.api_route("/deploy/{path:path}", methods=["GET", "POST", "OPTIONS"])
 async def proxy_deployer_api(path: str, request: Request):
-    return await proxy_request(request, SESSION.deploy_port if SESSION else DEPLOY_AGENT_PORT, "/" + path)
+    # The small stdlib deployment agent reads Content-Length before parsing JSON.
+    return await proxy_request(
+        request,
+        SESSION.deploy_port if SESSION else DEPLOY_AGENT_PORT,
+        "/" + path,
+        buffer_body=True,
+    )
 
 
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
