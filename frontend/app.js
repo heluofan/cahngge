@@ -36,6 +36,22 @@ function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
+function isVideoFile(file) {
+  if (!file) return false;
+  return (file.type || "").startsWith("video/") || /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(file.name || "");
+}
+function updateSourceModeHint() {
+  const video = isVideoFile(sourceFile);
+  if ($("vocalOnly").checked) {
+    $("modeHint").textContent = video
+      ? "视频音轨会先自动提取；你已确认其中只有纯人声，因此跳过 Demucs 分离和伴奏混音。"
+      : "已选择纯人声模式：跳过 Demucs 分离，最终输出只有转换后的人声，不包含伴奏。";
+  } else {
+    $("modeHint").textContent = video
+      ? "视频上传后，服务器先用 FFmpeg 自动提取音轨，再由 Demucs 分离人声和伴奏，随后进行音色转换。"
+      : "默认按完整歌曲处理：Demucs 自动分离人声与伴奏，转换后重新混音。";
+  }
+}
 function setMessage(node, message, isError) {
   node.textContent = message || "";
   node.classList.toggle("error", Boolean(isError));
@@ -223,7 +239,7 @@ function chooseCurrentRemoteFolder() {
 function updateConvertButton() {
   const missing = [];
   if (!serverConnected) missing.push("连接 GPU 服务器");
-  if (!sourceFile) missing.push("上传歌曲");
+  if (!sourceFile) missing.push("上传歌曲或视频");
   if (!profileReady) missing.push("等待角色模型就绪");
   if (!$("rightsConsent").checked) missing.push("勾选下方授权声明");
   const ready = missing.length === 0;
@@ -572,19 +588,36 @@ function setSelectedSource(file) {
   sourceFile = file || null;
   if (sourcePreviewUrl) URL.revokeObjectURL(sourcePreviewUrl);
   sourcePreviewUrl = null;
+  $("sourcePreview").pause();
+  $("sourceVideoPreview").pause();
+  $("sourcePreview").removeAttribute("src");
+  $("sourceVideoPreview").removeAttribute("src");
+  $("sourcePreview").classList.add("hidden");
+  $("sourceVideoPreview").classList.add("hidden");
+
   if (!sourceFile) {
     $("sourceMeta").classList.add("hidden");
-    $("sourcePreview").classList.add("hidden");
-    $("sourceFileName").textContent = "将音频拖到这里，或点击上传";
+    $("sourceMetaIcon").textContent = "♫";
+    $("sourceFileName").textContent = "将音频或视频拖到这里，或点击上传";
   } else {
+    const video = isVideoFile(sourceFile);
     $("sourceMeta").classList.remove("hidden");
     $("sourceMetaName").textContent = sourceFile.name;
-    $("sourceMetaSize").textContent = formatBytes(sourceFile.size);
-    $("sourceFileName").textContent = "音频已选择";
+    $("sourceMetaSize").textContent = formatBytes(sourceFile.size) + (video ? " · 视频，服务器将自动提取音轨" : " · 音频文件");
+    $("sourceMetaIcon").textContent = video ? "▶" : "♫";
+    $("sourceFileName").textContent = video ? "视频已选择，将自动提取音轨" : "音频已选择";
     sourcePreviewUrl = URL.createObjectURL(sourceFile);
-    $("sourcePreview").src = sourcePreviewUrl;
-    $("sourcePreview").classList.remove("hidden");
+    if (video) {
+      $("sourceVideoPreview").src = sourcePreviewUrl;
+      $("sourceVideoPreview").classList.remove("hidden");
+      $("sourceVideoPreview").load();
+    } else {
+      $("sourcePreview").src = sourcePreviewUrl;
+      $("sourcePreview").classList.remove("hidden");
+      $("sourcePreview").load();
+    }
   }
+  updateSourceModeHint();
   updateConvertButton();
 }
 function setSelectedReference(file) {
@@ -682,11 +715,7 @@ $("clearSourceBtn").addEventListener("click", () => {
 });
 $("referenceConsent").addEventListener("change", updateConvertButton);
 $("rightsConsent").addEventListener("change", updateConvertButton);
-$("vocalOnly").addEventListener("change", () => {
-  $("modeHint").textContent = $("vocalOnly").checked
-    ? "已选择纯人声模式：跳过 Demucs 分离，最终输出只有转换后的人声，不包含伴奏。"
-    : "默认按完整歌曲处理：Demucs 自动分离人声与伴奏，转换后重新混音。";
-});
+$("vocalOnly").addEventListener("change", updateSourceModeHint);
 $("stepsRange").addEventListener("input", () => {
   $("stepsValue").textContent = $("stepsRange").value;
 });
@@ -745,13 +774,19 @@ async function renderJob(job) {
   $("progressPercent").textContent = (job.progress || 0) + "%";
   $("progressBar").style.width = (job.progress || 0) + "%";
   $("jobLogs").textContent = (job.logs || []).join("\n") || "等待任务日志…";
-  const stages = ["separating", "converting", "mixing"];
-  const order = { queued: -1, preparing: -1, separating: 0, converting: 1, mixing: 2, exporting: 2, completed: 3, failed: -1 };
+  const isVideoJob = job.source_type === "video";
+  const stages = isVideoJob
+    ? ["extracting", "separating", "converting", "mixing"]
+    : ["separating", "converting", "mixing"];
+  const order = isVideoJob
+    ? { queued: -1, preparing: -1, extracting: 0, separating: 1, converting: 2, mixing: 3, exporting: 3, completed: 4, failed: -1 }
+    : { queued: -1, preparing: -1, separating: 0, converting: 1, mixing: 2, exporting: 2, completed: 3, failed: -1 };
   const current = order[job.stage] === undefined ? -1 : order[job.stage];
   document.querySelectorAll(".pipeline-steps span").forEach((node) => {
     const index = stages.indexOf(node.dataset.stage);
+    node.classList.toggle("hidden", index < 0);
     node.classList.toggle("active", index === current && job.status !== "completed");
-    node.classList.toggle("done", job.status === "completed" || index < current);
+    node.classList.toggle("done", index >= 0 && (job.status === "completed" || index < current));
   });
   if (job.status === "failed") {
     $("progressMessage").textContent = job.error || job.message || "生成失败";
