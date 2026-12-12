@@ -53,7 +53,20 @@ python -m pip install \
 
 python -m pip install -r requirements.txt
 
-mkdir -p third_party data/profiles/wakaba-mutsumi data/jobs data/tmp
+mkdir -p third_party data/profiles/wakaba-mutsumi data/jobs data/tmp data/workspace/outputs
+
+if [[ ! -f .env ]]; then
+  API_TOKEN_VALUE="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+  cat > .env <<EOF
+API_TOKEN=\${API_TOKEN_VALUE}
+WORKSPACE_ROOT=\${ROOT}/data/workspace
+CORS_ORIGINS=https://heluofan.github.io,http://localhost:8080,http://127.0.0.1:8080
+EOF
+  chmod 600 .env
+  echo "Created a private .env file with a new API token."
+else
+  echo ".env already exists; keeping existing server credentials."
+fi
 
 if [[ ! -d third_party/seed-vc/.git ]]; then
   git clone --depth 1 https://github.com/Plachtaa/seed-vc.git third_party/seed-vc
@@ -87,9 +100,15 @@ fi
 
 echo
 echo "Install complete."
-echo "Start with:"
-echo "  source .venv/bin/activate"
-echo "  uvicorn backend.app:app --host 0.0.0.0 --port 8088"
+echo "Start the protected GPU API with:"
+echo "  bash scripts/start_server.sh"
+echo
+echo "Copy this API token into the web app's Server Settings:"
+echo "--------------------------------------------------------"
+sed -n 's/^API_TOKEN=//p' .env
+echo "--------------------------------------------------------"
+echo
+echo "IMPORTANT: expose the API through HTTPS (reverse proxy); do not publish port 8088 directly."
 echo
 echo "The generic Seed-VC SVC checkpoint and its encoder/vocoder assets are fetched"
 echo "from their upstream model repositories on the first conversion. No character"
