@@ -1,6 +1,6 @@
 # Anime Voice Cover Studio
 
-A self-hosted singing voice conversion web app. Upload a song, convert its vocal to a reference voice with Seed-VC, then mix the converted vocal with the original instrumental.
+A browser-based singing voice conversion workspace. The web control panel can be hosted on GitHub Pages, while a protected API on your RTX 5090 server performs Demucs separation, RVC/Seed-VC conversion, and mixdown. Enter the server URL and API token once, then upload songs and choose a server output folder from the browser.
 
 > This project does not bundle or download character/celebrity voice samples or identity-specific checkpoints. Add only reference recordings and voice models that you have permission to use. The default profile is an empty **若叶睦** profile until you upload a reference recording.
 
@@ -42,7 +42,9 @@ Seed-VC publishes a dedicated 44.1 kHz singing-voice-conversion model. It suppor
 - Internet access for first-time source/model downloads
 - Suggested: 12 GB+ VRAM for comfortable inference; long-song separation/conversion takes longer
 
-## Install (Ubuntu + NVIDIA)
+## Install the GPU server (Ubuntu + NVIDIA)
+
+On the RTX 5090 server, clone the repository and install the inference environments:
 
 ```bash
 git clone https://github.com/heluofan/cahngge.git
@@ -69,29 +71,48 @@ source .venv/bin/activate
 python scripts/download_models.py
 ```
 
-Start the service:
+Start the protected API (the launcher loads the private `.env` file):
 
 ```bash
-source .venv/bin/activate
-uvicorn backend.app:app --host 0.0.0.0 --port 8088
+bash scripts/start_server.sh
 ```
 
-Open `http://SERVER_IP:8088`.
+The installer creates a random `API_TOKEN` in the ignored `.env` file and prints it once at the end. Copy that value; you will enter it in the browser's server settings. Keep `.env` private and never commit it.
 
-For a production deployment, put the service behind an authenticated HTTPS reverse proxy. Do not expose the development server directly to the public internet.
+### Expose the API through HTTPS
 
-## First-time setup in the web UI
+The browser control panel is hosted on GitHub Pages, so the GPU API must be reachable through HTTPS. Do not expose port 8088 directly to the public internet. Put Caddy, Nginx, or your existing Ingress in front of the API and proxy to `127.0.0.1:8088`.
 
-1. If the RVC runtime and both 若叶睦 model files are installed, the character profile is ready automatically; no reference upload is needed.
-2. Otherwise, open **角色音色管理** and upload a clean 3–25 second reference recording for the Seed-VC fallback. Save it once.
-3. Upload a source song and choose whether it is a full mix or isolated vocals.
-4. Start conversion and download the result when the job completes.
+A Caddy example is provided at `deploy/Caddyfile.example`. Replace `gpu.example.com` with a domain whose DNS points to your GPU server. Caddy will manage TLS certificates automatically.
+
+If you use a different front-end origin, add that origin to `CORS_ORIGINS` in `.env`, then restart the API.
+
+### Publish the browser control panel
+
+1. Open the repository's **Settings → Pages**.
+2. Set **Build and deployment → Source** to **GitHub Actions**.
+3. The workflow `.github/workflows/pages.yml` will publish the `frontend/` directory after a push to `main`.
+4. Open `https://heluofan.github.io/cahngge/`.
+
+The control panel is static; model inference and all uploaded audio processing remain on your 5090 server.
+
+## First-time setup in the browser
+
+1. Open the GitHub Pages control panel and click **连接 5090 服务器**.
+2. Enter the server HTTPS address (for example, `https://gpu.example.com`) and the `API_TOKEN` printed by the installer.
+3. Click **测试连接**, then **保存并连接**. The page checks the GPU and the voice model.
+4. Open **选择文件夹** to browse the server workspace. You can enter existing folders or create a new one, then set the current folder as the output directory.
+5. Upload a song and click **若叶睦翻唱**. The song is uploaded directly to the 5090 server; progress, playback, and download are handled in the browser.
+
+The folder browser is intentionally restricted to `WORKSPACE_ROOT` (default: `data/workspace`). It is not a general-purpose server file manager and cannot browse system directories or run shell commands.
 
 A Seed-VC reference recording with one speaker, little background music, no clipping, and a natural vocal delivery works best. The reference is clipped to 25 seconds by the upstream inference pipeline.
 
 ## API
 
-- `GET /api/health` — runtime and GPU readiness
+- `GET /api/health` — authenticated runtime and GPU readiness
+- `GET /api/storage/browse?path=outputs` — browse folders under the server workspace
+- `POST /api/storage/mkdir` — create a folder inside the workspace
 - `GET /api/profiles` — available local voice profiles
 - `POST /api/profiles/wakaba-mutsumi` — upload/replace the reference audio
 - `POST /api/convert` — create a conversion job
@@ -104,6 +125,9 @@ Environment variables:
 
 - `SEEDVC_DIR`: Seed-VC checkout path (default: `third_party/seed-vc`)
 - `DATA_DIR`: local data directory (default: `data`)
+- `WORKSPACE_ROOT`: server-side folder browser root (default: `data/workspace`)
+- `API_TOKEN`: required bearer token for every `/api/*` endpoint; generated by `scripts/install.sh`
+- `CORS_ORIGINS`: comma-separated allowed browser origins (default includes `https://heluofan.github.io`)
 - `MAX_UPLOAD_MB`: maximum upload size (default: 250)
 - `MAX_AUDIO_MINUTES`: maximum source duration (default: 15)
 - `DEMUCS_MODEL`: source-separation model (default: `htdemucs`)
@@ -114,7 +138,9 @@ Environment variables:
 
 ## Notes
 
-- The app is a local web orchestration layer; model inference runs on the server GPU, not in the browser.
+- The GitHub Pages control panel is only a browser UI; model inference runs on the remote server GPU, not in the browser.
+- All API endpoints require the bearer token generated during installation. Keep the token private and use HTTPS.
+- The folder browser only exposes directories inside `WORKSPACE_ROOT`; selected output folders are used for completed covers.
 - Full-mix mode uses Demucs first. Isolated-vocal mode skips separation and exports the converted vocal only.
 - When installed, the 若叶睦 RVC v2 community model is selected automatically. Its source is unofficial and its license metadata is unclear; do not assume official authorization.
 - Seed-VC is a fallback: the generic model is not a 若叶睦-specific model. Similarity depends on the quality and permitted use of the reference recording.
