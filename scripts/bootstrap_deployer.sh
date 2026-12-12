@@ -91,6 +91,7 @@ fi
 if [[ "$LINGER_ENABLED" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
   if systemctl --user daemon-reload >/dev/null 2>&1 &&
      systemctl --user enable --now cahngge-deployer.service >/dev/null 2>&1 &&
+     systemctl --user restart cahngge-deployer.service >/dev/null 2>&1 &&
      systemctl --user is-active --quiet cahngge-deployer.service; then
     STARTED=1
     echo "Deployment agent installed as a persistent systemd user service."
