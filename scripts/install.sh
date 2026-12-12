@@ -105,10 +105,9 @@ echo "Install complete."
 echo "Start the protected GPU API with:"
 echo "  bash scripts/start_server.sh"
 echo
-echo "Copy this API token into the web app's Server Settings:"
-echo "--------------------------------------------------------"
-sed -n 's/^API_TOKEN=//p' .env
-echo "--------------------------------------------------------"
+echo "A private API_TOKEN has been written to .env (mode 600)."
+echo "Do not print, commit, or share this file."
+echo "The one-click deployment agent returns the API token to the browser after health checks."
 echo
 echo "IMPORTANT: expose the API through HTTPS (reverse proxy); do not publish port 8088 directly."
 echo
