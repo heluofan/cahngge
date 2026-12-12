@@ -18,7 +18,8 @@ jobs:
         with:
           node-version: "22"
       - name: Check Python syntax
-        run: python -m compileall -q backend scripts
+        run: |
+          python -m compileall -q backend scripts
           python -m py_compile local_app.py
       - name: Check browser JavaScript
         run: node --check frontend/app.js
