@@ -1,12 +1,26 @@
 const $ = (id) => document.getElementById(id);
+const SERVER_URL_KEY = "cahngge.serverUrl";
+const SERVER_TOKEN_KEY = "cahngge.serverToken";
+const SERVER_TOKEN_SESSION_KEY = "cahngge.serverToken.session";
+const OUTPUT_DIR_KEY = "cahngge.outputDir";
+
 let sourceFile = null;
 let referenceFile = null;
 let activeJobId = null;
 let sourcePreviewUrl = null;
 let referencePreviewUrl = null;
+let resultObjectUrl = null;
 let pollTimer = null;
 let profileReady = false;
 let profileEngine = null;
+let serverBaseUrl = (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/+$/, "");
+let serverToken = localStorage.getItem(SERVER_TOKEN_KEY) || sessionStorage.getItem(SERVER_TOKEN_SESSION_KEY) || "";
+let serverConnected = false;
+let lastTestPassed = false;
+let testedUrl = "";
+let testedToken = "";
+let remoteCurrentPath = ".";
+let selectedOutputPath = localStorage.getItem(OUTPUT_DIR_KEY) || "outputs";
 
 function formatBytes(bytes) {
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(0) + " KB";
@@ -17,37 +31,223 @@ function setMessage(node, message, isError) {
   node.classList.toggle("error", Boolean(isError));
 }
 function resetConvertButton() {
-  $("convertBtn").innerHTML = "<span>♫</span> 开始生成翻唱 <span class='button-arrow'>→</span>";
+  $("convertBtn").innerHTML = "<span>♫</span> 若叶睦翻唱 <span class='button-arrow'>→</span>";
 }
 function setHealth(ready, message) {
   $("healthDot").parentElement.classList.toggle("ready", Boolean(ready));
   $("healthText").textContent = message;
 }
-async function refreshHealth() {
+function normalizeServerUrl(value) {
+  return (value || "").trim().replace(/\/+$/, "");
+}
+function apiUrl(path) {
+  return serverBaseUrl + (path.startsWith("/") ? path : "/" + path);
+}
+function apiFetch(path, options) {
+  if (!serverConnected || !serverBaseUrl || !serverToken) {
+    return Promise.reject(new Error("请先在服务器设置中连接 5090 GPU 服务器。"));
+  }
+  const requestOptions = options ? { ...options } : {};
+  const headers = new Headers(requestOptions.headers || {});
+  headers.set("Authorization", "Bearer " + serverToken);
+  requestOptions.headers = headers;
+  return fetch(apiUrl(path), requestOptions);
+}
+function updateServerConnectionUi(connected, label) {
+  serverConnected = Boolean(connected);
+  $("openServerSettings").classList.toggle("connected", serverConnected);
+  $("serverConnectionLabel").textContent = label || (serverConnected ? "5090 服务器已连接" : "连接 5090 服务器");
+  $("serverConnectionDot").style.background = serverConnected ? "#9be4d0" : "#d5a65f";
+  $("serverConnectionDot").style.boxShadow = serverConnected ? "0 0 9px #9be4d0" : "0 0 9px #d5a65f";
+  updateConvertButton();
+}
+function openServerSettings() {
+  $("serverSettingsModal").classList.remove("hidden");
+  $("serverUrlInput").value = serverBaseUrl;
+  $("serverTokenInput").value = serverToken;
+  $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
+  $("remoteFolderSection").classList.toggle("hidden", !serverConnected);
+}
+function closeServerSettings() {
+  $("serverSettingsModal").classList.add("hidden");
+}
+function checkSecureServerUrl(value) {
+  let parsed;
   try {
-    const response = await fetch("/api/health");
+    parsed = new URL(value);
+  } catch {
+    throw new Error("服务器地址格式不正确，请填写完整地址，例如 https://gpu.example.com。");
+  }
+  if (parsed.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(parsed.hostname)) {
+    throw new Error("远程服务器必须使用 HTTPS。请先为 5090 服务器配置 HTTPS 反向代理。");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("请不要把用户名或密码写进服务器 URL。");
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+}
+async function testServerConnection() {
+  const url = checkSecureServerUrl(normalizeServerUrl($("serverUrlInput").value));
+  const token = $("serverTokenInput").value.trim();
+  if (!token) throw new Error("请填写服务器 API 密钥。");
+  $("testServerConnectionBtn").disabled = true;
+  $("testServerConnectionBtn").textContent = "正在连接…";
+  $("saveServerConnectionBtn").disabled = true;
+  setMessage($("serverConnectionMessage"), "正在检测 HTTPS、API 密钥和 GPU 状态…", false);
+  try {
+    const response = await fetch(url + "/api/health", {
+      headers: { Authorization: "Bearer " + token }
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || ("服务器返回 HTTP " + response.status));
+    if (!data.ok) throw new Error("服务器 API 没有返回正常状态。");
+    lastTestPassed = true;
+    testedUrl = url;
+    testedToken = token;
+    $("saveServerConnectionBtn").disabled = false;
+    const gpuText = (data.gpu_names || []).join("、") || (data.cuda_available ? "NVIDIA GPU" : "未检测到 CUDA GPU");
+    setMessage(
+      $("serverConnectionMessage"),
+      "连接成功 · " + gpuText + (data.profile_engine === "rvc" ? " · 若叶睦 RVC 已就绪" : " · 角色模型待检查"),
+      false
+    );
+    return data;
+  } finally {
+    $("testServerConnectionBtn").disabled = false;
+    $("testServerConnectionBtn").textContent = "测试连接";
+  }
+}
+async function saveServerConnection() {
+  if (!lastTestPassed) return;
+  serverBaseUrl = testedUrl;
+  serverToken = testedToken;
+  localStorage.setItem(SERVER_URL_KEY, serverBaseUrl);
+  if ($("rememberServerToken").checked) {
+    localStorage.setItem(SERVER_TOKEN_KEY, serverToken);
+    sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
+  } else {
+    localStorage.removeItem(SERVER_TOKEN_KEY);
+    sessionStorage.setItem(SERVER_TOKEN_SESSION_KEY, serverToken);
+  }
+  updateServerConnectionUi(true, "5090 服务器已连接");
+  $("remoteFolderSection").classList.remove("hidden");
+  try {
+    await browseRemoteFolders(selectedOutputPath);
+  } catch {
+    selectedOutputPath = "outputs";
+    await browseRemoteFolders(".");
+  }
+  updateOutputFolderLabel();
+  await refreshHealth();
+  await refreshProfile();
+}
+function updateOutputFolderLabel() {
+  $("outputFolderLabel").textContent = "工作区 / " + selectedOutputPath;
+  $("remoteFolderSelection").textContent = selectedOutputPath;
+}
+async function browseRemoteFolders(path) {
+  const response = await apiFetch("/api/storage/browse?path=" + encodeURIComponent(path || "."));
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || "读取服务器目录失败。");
+  remoteCurrentPath = data.current || ".";
+  $("remoteFolderCurrent").textContent = data.workspace_label + " / " + (remoteCurrentPath === "." ? "根目录" : remoteCurrentPath);
+  $("remoteFolderUpBtn").disabled = !data.parent;
+  $("remoteFolderList").replaceChildren();
+  if (!data.directories || data.directories.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "folder-empty";
+    empty.textContent = "当前目录没有子文件夹。你可以在下面新建文件夹，或直接选择当前目录。";
+    $("remoteFolderList").appendChild(empty);
+  } else {
+    data.directories.forEach((folder) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "folder-item";
+      const name = document.createElement("span");
+      name.textContent = "📁  " + folder.name;
+      const action = document.createElement("span");
+      action.textContent = "进入 →";
+      row.append(name, action);
+      row.addEventListener("click", () => browseRemoteFolders(folder.path).catch(showFolderError));
+      $("remoteFolderList").appendChild(row);
+    });
+  }
+  $("remoteFolderSelection").textContent = selectedOutputPath;
+}
+function showFolderError(error) {
+  setMessage($("serverConnectionMessage"), error.message || "服务器目录操作失败。", true);
+}
+async function createRemoteFolder() {
+  const name = $("newRemoteFolderName").value.trim();
+  if (!name) {
+    showFolderError(new Error("请先填写新文件夹名称。"));
+    return;
+  }
+  $("createRemoteFolderBtn").disabled = true;
+  try {
+    const response = await apiFetch("/api/storage/mkdir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent: remoteCurrentPath, name })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "新建文件夹失败。");
+    $("newRemoteFolderName").value = "";
+    await browseRemoteFolders(remoteCurrentPath);
+    setMessage($("serverConnectionMessage"), "文件夹已在 GPU 服务器创建。", false);
+  } catch (error) {
+    showFolderError(error);
+  } finally {
+    $("createRemoteFolderBtn").disabled = false;
+  }
+}
+function chooseCurrentRemoteFolder() {
+  selectedOutputPath = remoteCurrentPath;
+  localStorage.setItem(OUTPUT_DIR_KEY, selectedOutputPath);
+  updateOutputFolderLabel();
+  setMessage($("serverConnectionMessage"), "输出目录已设置为：工作区 / " + selectedOutputPath, false);
+}
+function updateConvertButton() {
+  $("convertBtn").disabled = !(serverConnected && sourceFile && profileReady && $("rightsConsent").checked);
+  $("saveProfileBtn").disabled = !(serverConnected && referenceFile && $("referenceConsent").checked);
+}
+async function refreshHealth() {
+  if (!serverConnected) {
+    setHealth(false, "请先连接 5090 服务器");
+    return;
+  }
+  try {
+    const response = await apiFetch("/api/health");
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "服务不可用");
     const hasRuntime = Boolean(data.seedvc_installed || data.rvc_installed);
     if (!hasRuntime) {
-      setHealth(false, "请先安装推理引擎");
+      setHealth(false, "服务器尚未安装推理引擎");
     } else if (!data.ffmpeg || !data.ffprobe) {
-      setHealth(false, "缺少 FFmpeg");
+      setHealth(false, "服务器缺少 FFmpeg");
     } else if (!data.cuda_available) {
-      setHealth(false, "CPU 模式 · 推理较慢");
+      setHealth(false, "服务器未检测到 CUDA");
     } else if (data.profile_engine === "rvc") {
-      setHealth(true, "若叶睦 RVC GPU 已就绪");
+      setHealth(true, (data.gpu_names || ["GPU"])[0] + " · 若叶睦 RVC 已就绪");
     } else {
-      setHealth(true, "GPU 推理引擎已就绪");
+      setHealth(true, (data.gpu_names || ["GPU"])[0] + " · 推理引擎已连接");
     }
   } catch (error) {
-    setHealth(false, "无法连接后端");
+    updateServerConnectionUi(false, "服务器连接中断");
+    setHealth(false, error.message || "无法连接服务器");
   }
 }
 async function refreshProfile() {
+  if (!serverConnected) {
+    profileReady = false;
+    profileEngine = null;
+    updateConvertButton();
+    return;
+  }
   try {
-    const response = await fetch("/api/profiles");
+    const response = await apiFetch("/api/profiles");
     const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "读取角色档案失败");
     const profile = (data.profiles || []).find((item) => item.id === "wakaba-mutsumi");
     profileReady = Boolean(profile && profile.ready);
     profileEngine = profile ? profile.engine : null;
@@ -72,7 +272,7 @@ async function refreshProfile() {
       if (profile && profile.rvc_model_ready && !profile.rvc_runtime_ready) {
         $("profileInstructionsText").textContent = "已检测到若叶睦 RVC 权重，但尚未安装 RVC 运行环境。请先在服务器执行 bash scripts/install_rvc.sh。";
       } else {
-        $("profileInstructionsText").textContent = "推荐先执行 bash scripts/install_rvc.sh 安装 RVC 运行环境，再在主环境运行 python scripts/download_mutsumi_rvc.py --accept-unofficial-model-terms 下载模型；也可以上传 3–25 秒参考声音使用 Seed-VC。";
+        $("profileInstructionsText").textContent = "服务器需要先安装若叶睦 RVC 模型。模型准备完成后，只需上传歌曲即可翻唱。";
       }
       $("referenceSetup").classList.remove("hidden");
       $("stepsSetting").classList.remove("hidden");
@@ -85,11 +285,8 @@ async function refreshProfile() {
     profileReady = false;
     profileEngine = null;
     updateConvertButton();
+    setMessage($("profileMessage"), error.message, true);
   }
-}
-function updateConvertButton() {
-  $("convertBtn").disabled = !(sourceFile && profileReady && $("rightsConsent").checked);
-  $("saveProfileBtn").disabled = !(referenceFile && $("referenceConsent").checked);
 }
 function setSelectedSource(file) {
   sourceFile = file || null;
@@ -122,6 +319,40 @@ function setSelectedReference(file) {
   }
   updateConvertButton();
 }
+
+$("openServerSettings").addEventListener("click", openServerSettings);
+$("chooseOutputFolderBtn").addEventListener("click", () => {
+  openServerSettings();
+  if (serverConnected) browseRemoteFolders(selectedOutputPath).catch(showFolderError);
+});
+$("closeServerSettings").addEventListener("click", closeServerSettings);
+$("serverSettingsBackdrop").addEventListener("click", closeServerSettings);
+$("testServerConnectionBtn").addEventListener("click", async () => {
+  lastTestPassed = false;
+  try {
+    await testServerConnection();
+  } catch (error) {
+    setMessage($("serverConnectionMessage"), error.message || "连接失败。", true);
+  }
+});
+$("saveServerConnectionBtn").addEventListener("click", () => {
+  saveServerConnection().catch(showFolderError);
+});
+$("serverUrlInput").addEventListener("input", () => { lastTestPassed = false; $("saveServerConnectionBtn").disabled = true; });
+$("serverTokenInput").addEventListener("input", () => { lastTestPassed = false; $("saveServerConnectionBtn").disabled = true; });
+$("refreshRemoteFoldersBtn").addEventListener("click", () => browseRemoteFolders(remoteCurrentPath).catch(showFolderError));
+$("remoteFolderUpBtn").addEventListener("click", async () => {
+  if (remoteCurrentPath === ".") return;
+  const parts = remoteCurrentPath.split("/").filter(Boolean);
+  parts.pop();
+  await browseRemoteFolders(parts.length ? parts.join("/") : ".");
+});
+$("createRemoteFolderBtn").addEventListener("click", createRemoteFolder);
+$("newRemoteFolderName").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") createRemoteFolder();
+});
+$("selectRemoteFolderBtn").addEventListener("click", chooseCurrentRemoteFolder);
+
 $("sourceFile").addEventListener("change", (event) => setSelectedSource(event.target.files[0]));
 $("referenceFile").addEventListener("change", (event) => setSelectedReference(event.target.files[0]));
 $("clearSourceBtn").addEventListener("click", () => {
@@ -156,19 +387,19 @@ dropZone.addEventListener("drop", (event) => {
 });
 
 $("saveProfileBtn").addEventListener("click", async () => {
-  if (!referenceFile || !$("referenceConsent").checked) return;
+  if (!referenceFile || !$("referenceConsent").checked || !serverConnected) return;
   const button = $("saveProfileBtn");
   button.disabled = true;
   button.textContent = "正在保存…";
-  setMessage($("profileMessage"), "正在检查并保存参考音频…", false);
+  setMessage($("profileMessage"), "正在检查并保存参考音频到 GPU 服务器…", false);
   const body = new FormData();
   body.append("file", referenceFile);
   body.append("consent_confirmed", "true");
   try {
-    const response = await fetch("/api/profiles/wakaba-mutsumi", { method: "POST", body });
+    const response = await apiFetch("/api/profiles/wakaba-mutsumi", { method: "POST", body });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "保存失败");
-    setMessage($("profileMessage"), "若叶睦参考音色已保存。之后无需重复上传。", false);
+    setMessage($("profileMessage"), "若叶睦参考音色已保存到 GPU 服务器。之后无需重复上传。", false);
     referenceFile = null;
     $("referenceFile").value = "";
     $("referenceConsent").checked = false;
@@ -188,7 +419,7 @@ function showProgress() {
   $("resultPanel").classList.add("hidden");
   $("progressPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
-function renderJob(job) {
+async function renderJob(job) {
   $("progressMessage").textContent = job.message || "正在处理";
   $("progressPercent").textContent = (job.progress || 0) + "%";
   $("progressBar").style.width = (job.progress || 0) + "%";
@@ -212,9 +443,15 @@ function renderJob(job) {
     if (pollTimer) clearTimeout(pollTimer);
     $("progressMessage").style.color = "#9be4d0";
     $("resultPanel").classList.remove("hidden");
-    $("resultAudio").src = job.download_url;
-    $("downloadBtn").href = job.download_url;
+    const audioResponse = await apiFetch(job.download_url);
+    if (!audioResponse.ok) throw new Error("成品下载失败，请检查服务器连接。");
+    const audioBlob = await audioResponse.blob();
+    if (resultObjectUrl) URL.revokeObjectURL(resultObjectUrl);
+    resultObjectUrl = URL.createObjectURL(audioBlob);
+    $("resultAudio").src = resultObjectUrl;
+    $("downloadBtn").href = resultObjectUrl;
     $("downloadBtn").download = "若叶睦翻唱." + (job.output_format || "mp3");
+    $("savedOutputPath").textContent = "服务器保存位置：工作区 / " + (job.saved_path || selectedOutputPath);
     $("resultPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
     $("convertBtn").disabled = false;
     resetConvertButton();
@@ -222,10 +459,10 @@ function renderJob(job) {
 }
 async function pollJob(jobId) {
   try {
-    const response = await fetch("/api/jobs/" + encodeURIComponent(jobId));
+    const response = await apiFetch("/api/jobs/" + encodeURIComponent(jobId));
     const job = await response.json();
     if (!response.ok) throw new Error(job.detail || "无法获取任务状态");
-    renderJob(job);
+    await renderJob(job);
     if (job.status === "queued" || job.status === "running") {
       pollTimer = setTimeout(() => pollJob(jobId), 1800);
     }
@@ -236,10 +473,10 @@ async function pollJob(jobId) {
   }
 }
 $("convertBtn").addEventListener("click", async () => {
-  if (!sourceFile || !profileReady || !$("rightsConsent").checked) return;
+  if (!serverConnected || !sourceFile || !profileReady || !$("rightsConsent").checked) return;
   const button = $("convertBtn");
   button.disabled = true;
-  button.innerHTML = "<span>♫</span> 正在提交任务…";
+  button.innerHTML = "<span>♫</span> 正在上传歌曲…";
   const body = new FormData();
   body.append("file", sourceFile);
   body.append("profile_id", "wakaba-mutsumi");
@@ -247,9 +484,10 @@ $("convertBtn").addEventListener("click", async () => {
   body.append("pitch_shift", $("pitchRange").value);
   body.append("diffusion_steps", $("stepsRange").value);
   body.append("output_format", document.querySelector('input[name="format"]:checked').value);
+  body.append("output_dir", selectedOutputPath);
   body.append("rights_confirmed", "true");
   try {
-    const response = await fetch("/api/convert", { method: "POST", body });
+    const response = await apiFetch("/api/convert", { method: "POST", body });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || "任务提交失败");
     activeJobId = data.job_id;
@@ -263,6 +501,26 @@ $("convertBtn").addEventListener("click", async () => {
     resetConvertButton();
   }
 });
-refreshHealth();
-refreshProfile();
+
+function initializeServerSettings() {
+  $("serverUrlInput").value = serverBaseUrl;
+  $("serverTokenInput").value = serverToken;
+  $("rememberServerToken").checked = Boolean(localStorage.getItem(SERVER_TOKEN_KEY));
+  updateOutputFolderLabel();
+  if (serverBaseUrl && serverToken) {
+    updateServerConnectionUi(false, "正在连接 5090 服务器…");
+    $("serverUrlInput").value = serverBaseUrl;
+    $("serverTokenInput").value = serverToken;
+    testServerConnection()
+      .then(() => saveServerConnection())
+      .catch((error) => {
+        updateServerConnectionUi(false, "服务器未连接");
+        setHealth(false, error.message || "无法连接服务器");
+      });
+  } else {
+    updateServerConnectionUi(false, "连接 5090 服务器");
+    setHealth(false, "请先连接 5090 服务器");
+  }
+}
+initializeServerSettings();
 setInterval(refreshHealth, 30000);
