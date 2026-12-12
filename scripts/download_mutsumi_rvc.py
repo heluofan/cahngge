@@ -62,7 +62,11 @@ for filename, expected_sha256, expected_size in FILES:
     if downloaded.stat().st_size != expected_size:
         downloaded.unlink(missing_ok=True)
         raise SystemExit(f"Unexpected file size for {filename}; refusing to use it.")
-    digest = hashlib.sha256(downloaded.read_bytes()).hexdigest()
+    hasher = hashlib.sha256()
+    with downloaded.open("rb") as model_file:
+        for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    digest = hasher.hexdigest()
     if digest != expected_sha256:
         downloaded.unlink(missing_ok=True)
         raise SystemExit(f"SHA256 mismatch for {filename}; refusing to use it.")
