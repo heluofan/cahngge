@@ -21,6 +21,10 @@ jobs:
         run: |
           python -m compileall -q backend scripts
           python -m py_compile local_app.py
+      - name: Install local controller dependencies
+        run: python -m pip install -r requirements-local.txt
+      - name: Import local controller
+        run: python -c "import local_app; assert local_app.app"
       - name: Check browser JavaScript
         run: node --check frontend/app.js
       - name: Check installer syntax
