@@ -9,7 +9,7 @@ WorkingDirectory=/opt/cahngge
 Environment=PYTHONUNBUFFERED=1
 Environment=BIND_HOST=127.0.0.1
 Environment=PORT=8088
-ExecStart=/opt/cahngge/scripts/start_server.sh
+ExecStart=/usr/bin/env bash /opt/cahngge/scripts/start_server.sh
 Restart=on-failure
 RestartSec=5
 UMask=0077
