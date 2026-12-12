@@ -2,7 +2,7 @@
 
 A browser-based singing voice conversion workspace. The web control panel can be hosted on GitHub Pages, while a protected API on your RTX 5090 server performs Demucs separation, RVC/Seed-VC conversion, and mixdown. Enter the server URL and API token once, then upload songs and choose a server output folder from the browser.
 
-> This project does not bundle or download character/celebrity voice samples or identity-specific checkpoints. Add only reference recordings and voice models that you have permission to use. The default profile is an empty **若叶睦** profile until you upload a reference recording.
+> This project does not commit character-specific voice weights or reference recordings. The 若叶睦 profile becomes ready when the optional community RVC model is installed; otherwise, configure a permitted Seed-VC reference recording. The community RVC model has unclear authorization and must be reviewed before use.
 
 ## Pipeline
 
@@ -36,7 +36,7 @@ Seed-VC publishes a dedicated 44.1 kHz singing-voice-conversion model. It suppor
 
 - Ubuntu 22.04/24.04 recommended
 - NVIDIA GPU; RTX 50-series setup uses CUDA 12.8 PyTorch wheels
-- Python 3.10
+- Python 3.10 for the main app; Python 3.12 for the optional RVC runtime
 - FFmpeg
 - Git
 - Internet access for first-time source/model downloads
@@ -106,7 +106,7 @@ The control panel is static; model inference and all uploaded audio processing r
 
 The folder browser is intentionally restricted to `WORKSPACE_ROOT` (default: `data/workspace`). It is not a general-purpose server file manager and cannot browse system directories or run shell commands.
 
-A Seed-VC reference recording with one speaker, little background music, no clipping, and a natural vocal delivery works best. The reference is clipped to 25 seconds by the upstream inference pipeline.
+If using the Seed-VC fallback, a reference recording with one speaker, little background music, no clipping, and a natural vocal delivery works best. The reference is clipped to 25 seconds by the upstream inference pipeline.
 
 ## API
 
