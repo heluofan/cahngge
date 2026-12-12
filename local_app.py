@@ -498,6 +498,11 @@ async def proxy_deployer_api(path: str, request: Request):
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
 
 
+@app.on_event("shutdown")
+async def close_http_client() -> None:
+    await HTTP_CLIENT.aclose()
+
+
 def main() -> None:
     if not FRONTEND_DIR.is_dir():
         raise SystemExit("frontend/ directory is missing. Run this app from the cahngge repository.")
@@ -511,10 +516,6 @@ def main() -> None:
         uvicorn.run(app, host=LOCAL_HOST, port=LOCAL_PORT, log_level="info")
     finally:
         _disconnect_current()
-        try:
-            asyncio.run(HTTP_CLIENT.aclose())
-        except Exception:
-            pass
 
 
 if __name__ == "__main__":
