@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101017">
   <title>Anime Voice Cover Studio</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -18,7 +18,11 @@
       </a>
       <div class="topbar-right">
         <span class="engine-status"><i id="healthDot"></i><span id="healthText">正在检查引擎</span></span>
-        <span class="version-tag">LOCAL GPU STUDIO</span>
+        <button id="openServerSettings" class="server-settings-button" type="button">
+          <i id="serverConnectionDot"></i><span id="serverConnectionLabel">连接 5090 服务器</span>
+          <span class="settings-glyph">⚙</span>
+        </button>
+        <span class="version-tag">REMOTE GPU STUDIO</span>
       </div>
     </header>
 
@@ -47,7 +51,7 @@
     <section class="workspace">
       <div class="section-heading">
         <div><span class="section-kicker">WORKSPACE / 01</span><h2>创建一次你的翻唱</h2></div>
-        <span class="local-tag"><i></i> 音频在本机服务器处理</span>
+        <span class="local-tag"><i></i> 音频由已连接的 GPU 服务器处理</span>
       </div>
 
       <div class="grid-layout">
@@ -154,6 +158,10 @@
           <input id="rightsConsent" type="checkbox">
           <span>我确认拥有上传歌曲及所选角色音色资源的必要使用权限，并会遵守相关平台和版权规定。</span>
         </label>
+        <div class="output-location-row">
+          <div><b>服务器输出文件夹</b><small id="outputFolderLabel">outputs</small></div>
+          <button id="chooseOutputFolderBtn" class="button button-secondary" type="button">选择文件夹</button>
+        </div>
         <button id="convertBtn" class="button button-primary full-width" disabled>
           <span>♫</span> 开始生成翻唱 <span class="button-arrow">→</span>
         </button>
@@ -190,6 +198,66 @@
       </footer>
     </section>
   </main>
-  <script src="/static/app.js"></script>
+  <div id="serverSettingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="serverSettingsTitle">
+    <div id="serverSettingsBackdrop" class="modal-backdrop"></div>
+    <section class="modal-card">
+      <header class="modal-header">
+        <div>
+          <span class="section-kicker">REMOTE GPU CONNECTION</span>
+          <h2 id="serverSettingsTitle">连接你的 5090 服务器</h2>
+          <p>填写服务器 HTTPS 地址和 API 密钥。连接后可浏览工作区文件夹。</p>
+        </div>
+        <button id="closeServerSettings" class="modal-close" type="button" aria-label="关闭">×</button>
+      </header>
+
+      <div class="server-form">
+        <label class="server-field">
+          <span>服务器 HTTPS 地址</span>
+          <input id="serverUrlInput" type="url" placeholder="https://gpu.example.com" autocomplete="url">
+          <small>填写指向 GPU 服务的域名，不要填写 GitHub 地址。</small>
+        </label>
+        <label class="server-field">
+          <span>服务器 API 密钥</span>
+          <input id="serverTokenInput" type="password" placeholder="粘贴安装脚本生成的 API_TOKEN" autocomplete="off">
+          <small>密钥只用于连接你的服务器，不会提交到 GitHub。</small>
+        </label>
+        <label class="check-row remember-token-row">
+          <input id="rememberServerToken" type="checkbox">
+          <span>在这台私人电脑上记住密钥（不勾选则只保留到浏览器会话结束）</span>
+        </label>
+        <div class="server-action-row">
+          <button id="testServerConnectionBtn" class="button button-secondary" type="button">测试连接</button>
+          <button id="saveServerConnectionBtn" class="button button-primary" type="button" disabled>保存并连接</button>
+        </div>
+        <div id="serverConnectionMessage" class="inline-message" aria-live="polite"></div>
+      </div>
+
+      <section id="remoteFolderSection" class="remote-folder-section hidden">
+        <div class="folder-section-heading">
+          <div><b>服务器文件夹</b><small>仅能访问服务器管理员开放的工作区，不会暴露系统目录。</small></div>
+          <button id="refreshRemoteFoldersBtn" class="text-button" type="button">刷新</button>
+        </div>
+        <div class="folder-current-row">
+          <span class="folder-icon">▣</span>
+          <span id="remoteFolderCurrent">工作区根目录</span>
+          <button id="remoteFolderUpBtn" class="text-button" type="button" disabled>上一级</button>
+        </div>
+        <div id="remoteFolderList" class="remote-folder-list">
+          <div class="folder-empty">连接服务器后加载目录。</div>
+        </div>
+        <div class="folder-create-row">
+          <input id="newRemoteFolderName" type="text" maxlength="64" placeholder="新文件夹名称">
+          <button id="createRemoteFolderBtn" class="button button-secondary" type="button">新建文件夹</button>
+        </div>
+        <div class="folder-select-row">
+          <span>当前选择：<b id="remoteFolderSelection">outputs</b></span>
+          <button id="selectRemoteFolderBtn" class="button button-primary" type="button">将当前文件夹设为输出目录</button>
+        </div>
+      </section>
+      <p class="modal-security-note"><span>♢</span> 安全提示：请使用 HTTPS 和独立 API 密钥。文件夹浏览限制在服务器工作区内，不提供远程终端或任意系统文件访问。</p>
+    </section>
+  </div>
+
+  <script src="./app.js"></script>
 </body>
 </html>
