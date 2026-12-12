@@ -35,7 +35,6 @@ echo Local console: http://127.0.0.1:8765
 echo SSH credentials are not saved by this application.
 echo Press Ctrl+C to stop the local console.
 echo.
-start "" http://127.0.0.1:8765
 ".venv-local\Scripts\python.exe" local_app.py
 goto end
 
