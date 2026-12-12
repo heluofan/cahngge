@@ -1,6 +1,6 @@
 name: Basic validation
 
-# Includes CPU-only unit tests for the audio pipeline; GPU audio quality needs a server-side listen test.
+# Includes isolated CPU-only audio pipeline tests; GPU audio quality still requires a server-side listen test.
 
 on:
   push:
