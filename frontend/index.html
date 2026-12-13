@@ -268,7 +268,13 @@ When uncertain, keep the image completely still rather than introduce any additi
 <button id="generate">生成视频</button>
 <section id="candidates" hidden><h3>候选视频 · 点击选用最好的一个</h3><p id="candidateStatus" class="muted"></p><div id="candidateGrid" class="candidate-grid"></div></section><div class="resume"><label>任务 ID（仅用于查询某次结果）<input id="taskId" placeholder="粘贴任务 ID 查询进度"></label><button id="resume" class="secondary">查询该任务</button></div>
 <p id="status" role="status" aria-live="polite"></p></section>
-<section><h2>03 / 合成歌曲或选段</h2><label>完整翻唱音频<input id="song" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg"></label><p id="songInfo" class="muted">主页面翻唱完成后可自动带入音频，也可手动上传。</p><audio id="mvAudioPreview" controls preload="metadata" hidden></audio><div class="grid"><label>音频开始时间（秒）<input id="audioStart" type="number" min="0" step="0.01" value="0"></label><label>音频结束时间（秒，留空至歌曲末尾）<input id="audioEnd" type="number" min="0" step="0.01" placeholder="歌曲末尾"></label></div><p class="muted">可试听后输入开始与结束时间，例如 35 至 72 秒，只合成并发布选中的 37 秒，原始音频不变。</p><h3>H3 原始素材 · 选择循环区间</h3><div class="preview-stack">
+<section><h2>03 / 合成歌曲或选段</h2><label>完整翻唱音频<input id="song" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg"></label><p id="songInfo" class="muted">主页面翻唱完成后可自动带入音频，也可手动上传。</p><audio id="mvAudioPreview" controls preload="metadata" hidden></audio><div class="grid"><label>音频开始时间（秒）<input id="audioStart" type="number" min="0" step="0.01" value="0"></label><label>音频结束时间（秒，留空至歌曲末尾）<input id="audioEnd" type="number" min="0" step="0.01" placeholder="歌曲末尾"></label></div><div class="frame-controls" role="group" aria-label="歌曲选段">
+  <span class="frame-label">歌曲选段 <b id="audioSel">0.00–0.00</b>s</span>
+  <button id="audioPlay" type="button" class="secondary" title="从开始时间播放到结束时间，循环试听">试听选段</button>
+  <button id="markAudioStart" type="button" class="secondary">当前位置设为开始</button>
+  <button id="markAudioEnd" type="button" class="secondary">当前位置设为结束</button>
+  <button id="audioFull" type="button" class="secondary">整首</button>
+</div><p class="muted">先上传或换一首完整翻唱，点播放试听，到想要的位置按「设为开始」；结束留空表示一直到歌曲末尾。合成时只取这一段。</p><h3>H3 原始素材 · 选择循环区间</h3><div class="preview-stack">
 <video id="preview" controls playsinline hidden></video>
 <img id="frameOverlay" class="frame-overlay" alt="参考帧叠加" hidden>
 </div>
@@ -286,16 +292,15 @@ When uncertain, keep the image completely still rather than introduce any additi
   <button id="markVideoStart" type="button" class="secondary">当前位置设为开始</button>
   <button id="markVideoEnd" type="button" class="secondary">当前位置设为结束</button>
 </div><label>循环方式<select id="loopMode"><option value="repeat">直接重复（首尾相近时推荐）</option><option value="pingpong" selected>往返循环（正放＋倒放）</option></select></label>
-<div class="speed-controls" role="group" aria-label="循环变速">
-  <span class="frame-label">变速</span>
-  <button type="button" class="secondary" data-speed="0.5">0.5x</button>
-  <button type="button" class="secondary" data-speed="0.67">0.67x</button>
-  <button type="button" class="secondary" data-speed="1">1x</button>
-  <button type="button" class="secondary" data-speed="1.5">1.5x</button>
-  <button type="button" class="secondary" data-speed="2">2x</button>
-  <label class="speed-field">倍速<input id="speed" type="number" min="0.25" max="4" step="0.05" value="1"></label>
-  <label class="speed-field">或目标时长<input id="targetDur" type="number" min="0.1" max="60" step="0.05" placeholder="秒"></label>
-</div><p id="loopInfo" class="muted">请选择素材的开始和结束时间。</p><p class="muted">视频区间独立于音频区间。按30帧/秒对齐，不再固定截取1秒。素材播放器默认自动循环所选区间，循环接缝满意后再合成音频；无需再次调用 H3。变速（倍速小于1为慢放）同时作用于循环预览和最终成品，例如原区间1.00秒改成0.67x即输出1.50秒。</p><button id="previewLoop" type="button" class="secondary" disabled>预览选定区间循环（免费）</button><label class="check"><input type="checkbox" id="fullBleed" checked>整首 MV 输出为无黑边 16:9（必要时居中裁切）</label><button id="render" disabled>循环并合成选定歌曲片段</button><p id="renderStatus" role="status"></p><h3>选定区间循环预览</h3><video id="loopPreview" controls loop muted playsinline hidden></video><h3>待发布 MV（所选音频范围）</h3><video id="mvPreview" controls playsinline hidden></video><a id="download" download hidden>下载 MV MP4</a></section>
+<div class="speed-segments">
+  <p class="frame-label">变速分段 · 没列到的部分保持原速（0.5x＝慢放一倍时长，2x＝快放一半）</p>
+  <div id="speedRows"></div>
+  <div class="speed-add">
+    <button id="addSpeedRow" type="button" class="secondary">+ 添加一段</button>
+    <button id="clearSpeedRows" type="button" class="secondary">清空分段</button>
+    <span id="speedSummary" class="muted"></span>
+  </div>
+</div><p id="loopInfo" class="muted">请选择素材的开始和结束时间。</p><p class="muted">视频区间独立于音频区间。素材播放器默认按原速循环所选区间，方便你看接缝；变速后的真实效果点「预览选定区间循环」查看（免费）。变速同时写进最终成品，例如 0.67x 会把 1.00 秒拉成 1.50 秒。</p><button id="previewLoop" type="button" class="secondary" disabled>预览选定区间循环（免费）</button><label class="check"><input type="checkbox" id="fullBleed" checked>整首 MV 输出为无黑边 16:9（必要时居中裁切）</label><button id="render" disabled>循环并合成选定歌曲片段</button><p id="renderStatus" role="status"></p><h3>选定区间循环预览</h3><video id="loopPreview" controls loop muted playsinline hidden></video><h3>待发布 MV（所选音频范围）</h3><video id="mvPreview" controls playsinline hidden></video><a id="download" download hidden>下载 MV MP4</a></section>
 <section><h2>04 / 抖音发布</h2><p class="muted">首次请在抖音开放平台申请代发权限并授权账户；本工具不会收集抖音密码或 Cookie。发布后平台可能需要审核。</p>
 <div class="grid"><label>抖音 Open ID<input id="openId" autocomplete="off"></label><label>抖音 Access Token<input id="douyinToken" type="password" autocomplete="off" placeholder="OAuth 授权后取得"></label></div>
 <p class="muted">抖音 Open ID 和 Access Token 自动保存，下次启动直接恢复；Token 留空表示使用当前账号已保存的凭据。过期后填写新 Token 即可。</p><button id="saveDouyinConfig" class="secondary" type="button">保存抖音账号</button> <button id="clearDouyinToken" class="secondary" type="button">清除当前账号 Token</button><p id="douyinConfigStatus" role="status" aria-live="polite"></p>

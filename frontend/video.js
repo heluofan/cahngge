@@ -240,10 +240,12 @@ function previewSong(){
   player.hidden=!song;
   if(song){audioPreviewUrl=URL.createObjectURL(song);player.src=audioPreviewUrl;}
   else{player.removeAttribute("src");player.load();}
+  updateAudioSel();
 }
 $("mvAudioPreview").onloadedmetadata=()=>{
   const d=$("mvAudioPreview").duration;
   if(Number.isFinite(d)&&d>0){$("audioStart").max=d;$("audioEnd").max=d;$("audioEnd").placeholder=d.toFixed(2)+" 秒（歌曲末尾）";}
+  updateAudioSel();
 };
 window.addEventListener("cahngge:cover-ready", event => {
   if (!(event.detail instanceof Blob)) return;
@@ -451,50 +453,130 @@ function selectedVideoRange(){
     throw new Error("请选择有效视频起止时间，至少约0.1秒且不能超过素材时长");
   return {start,end,mode:$("loopMode").value};
 }
-// 变速：0.5 = 慢放一倍时长，2 = 快放一半时长。倍速是唯一真值，
-// 目标时长只是同一件事的另一种填法（base / speed）。
-let loopSpeed = 1;
+// 变速分段：每行 = 开始秒 / 结束秒 / 倍速，没被任何一行覆盖的部分保持原速。
+// 0.5x 慢放一倍时长，2x 快放一半。倍速是真值，旁边的"时长"只是另一种填法。
 function clampSpeed(v){
   const n=Number(v);
   if(!Number.isFinite(n)||n<=0) return 1;
   return Math.round(Math.max(0.25,Math.min(4,n))*1000)/1000;
 }
-// 原速区间时长：segment = 所选片段本身（用户心里的"那段"），
-// loop = 加上往返镜像后的实际循环长度。变速换算用 segment，符合"1s 变 1.5s"的直觉。
-function rangeSeconds(){
-  try{
-    const {start,end,mode}=selectedVideoRange();
-    const n=Math.floor(end*30+.5)-Math.floor(start*30+.5);
-    return {segment:n/30, loop:(mode==="pingpong"?2*n-2:n)/30, mode};
-  }catch(e){ return null; }
+function speedRows(){ return [...document.querySelectorAll("#speedRows .speed-row")]; }
+function rowValues(row){
+  const q=sel=>row.querySelector(sel);
+  return {
+    start:Number(q(".s-start").value),
+    end:Number(q(".s-end").value),
+    speed:clampSpeed(q(".s-rate").value),
+  };
 }
-function paintSpeed(keepTarget){
-  const info=rangeSeconds();
-  $("speed").value=String(Math.round(loopSpeed*100)/100);
-  if(info&&!keepTarget) $("targetDur").value=(info.segment/loopSpeed).toFixed(2);
-  for(const b of document.querySelectorAll(".speed-controls button[data-speed]"))
-    b.classList.toggle("active",Math.abs(clampSpeed(b.dataset.speed)-loopSpeed)<0.001);
-  $("preview").playbackRate=loopSpeed;
+// 送后端的只包含真正变速、且落在所选片段内的段；缝隙由后端补成原速。
+// 这里按帧量化并夹到所选区间内，和后端 resolve_speed_pieces 的口径一致。
+function segmentsForServer(){
+  let range;
+  try{ range=selectedVideoRange(); }catch(e){ return []; }
+  const first=Math.floor(range.start*30+.5), last=Math.floor(range.end*30+.5);
+  const out=[];
+  for(const row of speedRows()){
+    const v=rowValues(row);
+    if(!Number.isFinite(v.start)||!Number.isFinite(v.end)||v.end<=v.start) continue;
+    if(Math.abs(v.speed-1)<0.001) continue;
+    const a=Math.max(first,Math.floor(v.start*30+.5));
+    const b=Math.min(last,Math.floor(v.end*30+.5));
+    if(b-a<1) continue;
+    out.push({start:a/30,end:b/30,speed:v.speed});
+  }
+  return out;
 }
-function setSpeed(value,keepTarget){
-  loopSpeed=clampSpeed(value);
-  paintSpeed(keepTarget);
-  updateLoopInfo();
+// 按 30fps 量化后拼出完整时间线，帧数与后端算法一致。
+function timeline(){
+  const {start,end,mode}=selectedVideoRange();
+  const first=Math.floor(start*30+.5), last=Math.floor(end*30+.5);
+  const spans=[];
+  for(const row of speedRows()){
+    const v=rowValues(row);
+    if(!Number.isFinite(v.start)||!Number.isFinite(v.end)||v.end<=v.start) continue;
+    const a=Math.max(first,Math.floor(v.start*30+.5));
+    const b=Math.min(last,Math.floor(v.end*30+.5));
+    if(b-a<1) continue;
+    spans.push({a,b,s:v.speed});
+  }
+  spans.sort((x,y)=>x.a-y.a);
+  for(let i=1;i<spans.length;i++)
+    if(spans[i].a<spans[i-1].b) throw new Error("变速分段有重叠，请调整起止时间");
+  const pieces=[]; let cursor=first;
+  for(const s of spans){
+    if(s.a>cursor) pieces.push({a:cursor,b:s.a,s:1});
+    pieces.push(s); cursor=s.b;
+  }
+  if(cursor<last) pieces.push({a:cursor,b:last,s:1});
+  let outFrames=0;
+  for(const p of pieces) outFrames+=Math.max(1,Math.round((p.b-p.a)/p.s));
+  const loopFrames=mode==="pingpong"?Math.max(1,2*outFrames-2):outFrames;
+  return {start,end,mode,first,last,pieces,outFrames,loopFrames,
+          baseFrames:last-first,changed:pieces.filter(p=>Math.abs(p.s-1)>0.001)};
 }
 function updateLoopInfo(){
   try{
-    const info=rangeSeconds();
-    if(!info) throw new Error("请选择素材的开始和结束时间");
-    const {start,end}=selectedVideoRange();
-    const seg=info.segment/loopSpeed;
-    const tail=info.mode==="pingpong"
-      ? "，往返循环 "+(info.loop/loopSpeed).toFixed(2)+" 秒"
-      : "";
-    $("loopInfo").textContent="截取 "+start.toFixed(2)+"–"+end.toFixed(2)+" 秒 · 片段原速 "+
-      info.segment.toFixed(2)+" 秒 · 变速 "+loopSpeed.toFixed(2)+"x → 片段 "+seg.toFixed(2)+" 秒"+tail;
-    paintSpeed(false);
+    const t=timeline();
+    const n=t.changed.length;
+    const tail=t.mode==="pingpong"?" · 往返循环 "+(t.loopFrames/30).toFixed(2)+" 秒":"";
+    $("loopInfo").textContent="截取 "+t.start.toFixed(2)+"–"+t.end.toFixed(2)+" 秒 · 原速 "+
+      (t.baseFrames/30).toFixed(2)+" 秒 · 变速后 "+(t.outFrames/30).toFixed(2)+" 秒"+
+      (n?"（"+n+" 段变速）":"")+tail;
+    $("speedSummary").textContent=n
+      ? t.changed.map(p=>(p.a/30).toFixed(2)+"–"+(p.b/30).toFixed(2)+" 秒 ×"+p.s.toFixed(2)+
+          " → "+((Math.max(1,Math.round((p.b-p.a)/p.s)))/30).toFixed(2)+" 秒").join("；")
+      : "未设置分段，全部原速";
   }catch(e){$("loopInfo").textContent=e.message;}
 }
+function bindSpeedRow(row){
+  const q=sel=>row.querySelector(sel);
+  const length=()=>{
+    const a=Number(q(".s-start").value), b=Number(q(".s-end").value);
+    return Number.isFinite(a)&&Number.isFinite(b)&&b>a?b-a:0;
+  };
+  const syncTarget=()=>{
+    const len=length();
+    if(len>0) q(".s-target").value=(len/clampSpeed(q(".s-rate").value)).toFixed(2);
+  };
+  const syncRate=()=>{
+    const len=length(), t=Number(q(".s-target").value);
+    if(len>0&&Number.isFinite(t)&&t>0)
+      q(".s-rate").value=String(Math.round(clampSpeed(len/t)*100)/100);
+  };
+  q(".s-rate").addEventListener("input",()=>{syncTarget();updateLoopInfo();});
+  q(".s-target").addEventListener("input",()=>{syncRate();updateLoopInfo();});
+  for(const sel of [".s-start",".s-end"]) q(sel).addEventListener("input",()=>{syncTarget();updateLoopInfo();});
+  q(".s-del").onclick=()=>{row.remove();updateLoopInfo();};
+}
+function addSpeedRow(start,end,speed){
+  const row=document.createElement("div");
+  row.className="speed-row";
+  row.innerHTML='<label>开始<input class="s-start" type="number" min="0" max="15" step="0.01"></label>'+
+    '<span class="dash">–</span>'+
+    '<label>结束<input class="s-end" type="number" min="0" max="15" step="0.01"></label>'+
+    '<label>倍速<input class="s-rate" type="number" min="0.25" max="4" step="0.05" value="1"></label>'+
+    '<label>时长<input class="s-target" type="number" min="0.1" max="60" step="0.05"></label>'+
+    '<button type="button" class="secondary s-del">删除</button>';
+  $("speedRows").append(row);
+  row.querySelector(".s-start").value=start.toFixed(2);
+  row.querySelector(".s-end").value=end.toFixed(2);
+  row.querySelector(".s-rate").value=String(Math.round(clampSpeed(speed)*100)/100);
+  bindSpeedRow(row);
+  row.querySelector(".s-target").value=(Math.max(0.01,end-start)/clampSpeed(speed)).toFixed(2);
+  return row;
+}
+$("addSpeedRow").onclick=()=>{
+  const rows=speedRows();
+  const prev=rows.length?Number(rows[rows.length-1].querySelector(".s-end").value):NaN;
+  const s=Number($("start").value)||0;
+  const e=Number($("videoEnd").value)||s+1;
+  let a=Number.isFinite(prev)?Math.min(prev,e-0.1):s;
+  a=Math.max(s,Math.min(a,e-0.1));
+  addSpeedRow(a,e,1);
+  updateLoopInfo();
+};
+$("clearSpeedRows").onclick=()=>{$("speedRows").replaceChildren();updateLoopInfo();};
 $("preview").onloadedmetadata=()=>{
   const max=Math.min(15,$("preview").duration);
   if(Number.isFinite(max)&&max>0){
@@ -574,25 +656,58 @@ $("preview").addEventListener("ended",()=>{
   $("preview").currentTime=r.lo;
   $("preview").play().catch(()=>{});
 });
-// 变速控件：倍速与目标时长互为换算，倍速为真值。
-$("speed").addEventListener("input",()=>{
-  const raw=Number($("speed").value);
-  if(!Number.isFinite(raw)||raw<0.25||raw>4) return;  // 正在输入，先不纠正
-  setSpeed(raw,false);
+// 歌曲选段：试听时从开始时间播到结束时间，循环；到点立刻回跳。
+function audioBounds(){
+  const a=$("mvAudioPreview");
+  const total=Number.isFinite(a.duration)?a.duration:0;
+  if(!total) return null;
+  const lo=Math.max(0,Math.min(total,Number($("audioStart").value)||0));
+  const raw=$("audioEnd").value.trim();
+  const hi=raw===""?total:Math.max(lo,Math.min(total,Number(raw)||0));
+  return {lo,hi:Math.max(lo,hi)};
+}
+function updateAudioSel(){
+  const b=audioBounds();
+  $("audioSel").textContent=b?b.lo.toFixed(2)+"–"+b.hi.toFixed(2)+"（"+(b.hi-b.lo).toFixed(2)+" 秒）":"0.00–0.00";
+}
+let audioWatch=0;
+function stopAudioWatch(){
+  cancelAnimationFrame(audioWatch);audioWatch=0;
+  $("audioPlay").textContent="试听选段";
+}
+function watchAudio(){
+  const a=$("mvAudioPreview");
+  const tick=()=>{
+    const b=audioBounds();
+    if(a.paused||!b){audioWatch=0;$("audioPlay").textContent="试听选段";return;}
+    if(a.currentTime>=b.hi-0.02||a.currentTime<b.lo-0.05) a.currentTime=b.lo;
+    audioWatch=requestAnimationFrame(tick);
+  };
+  audioWatch=requestAnimationFrame(tick);
+}
+$("audioPlay").onclick=()=>{
+  const a=$("mvAudioPreview"), b=audioBounds();
+  if(!b) return;
+  if(!a.paused){a.pause();stopAudioWatch();return;}
+  a.currentTime=b.lo;
+  a.play().then(()=>{$("audioPlay").textContent="停止试听";watchAudio();}).catch(e=>{$("songInfo").textContent="无法播放："+e.message;});
+};
+for(const [button,field] of [["markAudioStart","audioStart"],["markAudioEnd","audioEnd"]]){
+  $(button).onclick=()=>{
+    const a=$("mvAudioPreview");
+    if(!Number.isFinite(a.duration)) return;
+    $(field).value=(Math.floor(a.currentTime*100)/100).toFixed(2);
+    updateAudioSel();
+  };
+}
+$("audioFull").onclick=()=>{$("audioStart").value="0";$("audioEnd").value="";updateAudioSel();};
+for(const id of ["audioStart","audioEnd"]) $(id).addEventListener("input",updateAudioSel);
+$("mvAudioPreview").addEventListener("timeupdate",()=>{
+  const a=$("mvAudioPreview");
+  if(!Number.isFinite(a.duration)) return;
+  $("songInfo").textContent="正在试听 "+a.currentTime.toFixed(2)+" / "+a.duration.toFixed(2)+" 秒";
 });
-$("speed").addEventListener("change",()=>setSpeed($("speed").value,false));
-$("targetDur").addEventListener("input",()=>{
-  const info=rangeSeconds(), t=Number($("targetDur").value);
-  if(!info||!Number.isFinite(t)||t<=0) return;
-  setSpeed(info.segment/t,true);
-});
-$("targetDur").addEventListener("change",()=>{
-  const info=rangeSeconds(), t=Number($("targetDur").value);
-  if(!info||!Number.isFinite(t)||t<=0) return;
-  setSpeed(info.segment/t,false);
-});
-for(const b of document.querySelectorAll(".speed-controls button[data-speed]"))
-  b.onclick=()=>setSpeed(b.dataset.speed,false);
+$("mvAudioPreview").addEventListener("pause",stopAudioWatch);
 // 点按走一步，长按持续连发（先慢后快），松开/移出即停。
 function bindRepeat(button, delta){
   const el=$(button);
@@ -630,13 +745,13 @@ function loopForm(range){
   const body=new FormData();
   body.append("start",String(range.start));body.append("video_end",String(range.end));
   body.append("loop_mode",range.mode);body.append("full_bleed",String($("fullBleed").checked));
-  body.append("speed",String(loopSpeed));
+  body.append("segments",JSON.stringify(segmentsForServer()));
   return body;
 }
 $("previewLoop").onclick=async()=>{
   if(!sourceReady||!task||rendering||busy)return;
   let range;
-  try{range=selectedVideoRange();}catch(e){return $("renderStatus").textContent=e.message;}
+  try{range=selectedVideoRange();timeline();}catch(e){return $("renderStatus").textContent=e.message;}
   rendering=true;$("previewLoop").disabled=true;
   $("render").disabled=true;$("generate").disabled=true;$("resume").disabled=true;
   const id=task,wasPublishDisabled=$("publish").disabled;
@@ -648,7 +763,7 @@ $("previewLoop").onclick=async()=>{
     $("loopPreview").src=base+"/tasks/"+encodeURIComponent(id)+"/loop-preview?v="+Date.now();
     $("loopPreview").hidden=false;
     $("loopPreview").play().catch(()=>{});
-    $("renderStatus").textContent="循环预览完成："+result.loop_duration.toFixed(2)+" 秒（变速 "+loopSpeed.toFixed(2)+"x）。尚未更改已合成的 MV。";
+    $("renderStatus").textContent="循环预览完成："+result.loop_duration.toFixed(2)+" 秒。尚未更改已合成的 MV。";
   }catch(e){$("renderStatus").textContent=e.message;}
   finally{
     rendering=false;$("previewLoop").disabled=false;$("render").disabled=!sourceReady||!canRenderSource;
@@ -668,7 +783,7 @@ $("render").onclick = async () => {
   const song=$("song").files[0] || songFromCover;
   if (!song) return $("renderStatus").textContent="请选择完整翻唱音频";
   let range;
-  try{range=selectedVideoRange();}catch(e){return $("renderStatus").textContent=e.message;}
+  try{range=selectedVideoRange();timeline();}catch(e){return $("renderStatus").textContent=e.message;}
   const audioStart=Number($("audioStart").value||0),audioEnd=$("audioEnd").value.trim();
   const total=$("mvAudioPreview").duration;
   if (!Number.isFinite(audioStart)||audioStart<0||(audioEnd!==""&&(!Number.isFinite(Number(audioEnd))||Number(audioEnd)<=audioStart))||(Number.isFinite(total)&&(audioStart>=total||(audioEnd!==""&&Number(audioEnd)>total+0.1)))) return $("renderStatus").textContent="请输入有效的音频起止时间";

@@ -531,15 +531,84 @@ def loop_frames(start: float, end: float | None, max_seconds: float = 15.0) -> t
     return first, last
 
 
+def _check_speed(value: float) -> float:
+    if not math.isfinite(value) or value < 0.25 or value > 4:
+        raise HTTPException(400, "变速倍数必须在0.25–4之间")
+    return value
+
+
+def parse_speed_segments(raw: str | None) -> list[dict] | None:
+    """前端传来的是稀疏分段 JSON；没覆盖到的部分保持原速。"""
+    if not raw or not raw.strip():
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        raise HTTPException(400, "变速分段格式不正确")
+    if not isinstance(data, list) or not data:
+        return None
+    return data
+
+
+def resolve_speed_pieces(first: int, last: int, segments: list[dict] | None,
+                         speed: float) -> list[tuple[int, int, float]]:
+    """把稀疏分段补成连续片段，返回 [(起始帧, 结束帧, 倍速), ...]。"""
+    if not segments:
+        return [(first, last, _check_speed(speed))]
+    spans: list[tuple[int, int, float]] = []
+    for item in segments:
+        if not isinstance(item, dict):
+            raise HTTPException(400, "变速分段格式不正确")
+        try:
+            a = float(item["start"])
+            b = float(item["end"])
+            s = _check_speed(float(item.get("speed", 1)))
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "变速分段格式不正确")
+        fa = math.floor(a*30 + .5)
+        fb = math.floor(b*30 + .5)
+        if fa < first or fb > last or fb - fa < 1:
+            raise HTTPException(400, f"变速分段 {a:g}–{b:g} 秒超出所选片段或过短")
+        spans.append((fa, fb, s))
+    spans.sort()
+    for (_, prev_end, _), (next_start, _, _) in zip(spans, spans[1:]):
+        if next_start < prev_end:
+            raise HTTPException(400, "变速分段不能重叠")
+    pieces: list[tuple[int, int, float]] = []
+    cursor = first
+    for a, b, s in spans:
+        if a > cursor:
+            pieces.append((cursor, a, 1.0))
+        pieces.append((a, b, s))
+        cursor = b
+    if cursor < last:
+        pieces.append((cursor, last, 1.0))
+    return pieces
+
+
+def _piece_filter(source_label: str, out_label: str, a: int, b: int,
+                  speed: float) -> tuple[str, int]:
+    """单段滤镜：trim 出区间，按倍速拉伸 PTS，再用 tpad+trim 精确锁定输出帧数。"""
+    length = b - a
+    head = f"[{source_label}]trim=start_frame={a}:end_frame={b},setpts=PTS-STARTPTS,"
+    if abs(speed-1.0) < 1e-6:
+        return head + f"settb=1/30,setpts=N[{out_label}]", length
+    factor = 1.0/speed
+    out = max(1, round(length*factor))
+    # fps 重采样在边界上可能少一帧，tpad 补一帧后 trim 精确截到 out。
+    return (head + f"setpts=N*{factor:.6f},fps=30,"
+            f"tpad=stop_mode=clone:stop_duration=0.034,"
+            f"trim=end_frame={out},settb=1/30,setpts=N[{out_label}]", out)
+
+
 def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True,
               end: float | None = None, mode: Literal["repeat", "pingpong"] = "pingpong",
-              speed: float = 1.0) -> float:
+              speed: float = 1.0, segments: list[dict] | None = None) -> float:
     first,last = loop_frames(start, end, probe_duration(source))
     n = last-first
     if mode not in ("repeat","pingpong"):
         raise HTTPException(400, "无效循环模式")
-    if not math.isfinite(speed) or speed < 0.25 or speed > 4:
-        raise HTTPException(400, "变速倍数必须在0.25–4之间")
+    pieces = resolve_speed_pieces(first, last, segments, speed)
     # Reverse only interior frames to avoid duplicating turning points.
     geometry = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,"
     if full_bleed:
@@ -550,28 +619,37 @@ def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True,
                     "h=18*floor(min(iw/16\\,ih/9)/2),setsar=1,")
     # Select after normalizing the entire source to 30fps, not by approximate
     # keyframe seeking. A shorter-than-requested source must fail explicitly.
-    prefix = (f"[0:v]fps=30,trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS,"
-              + geometry)
+    base = (f"[0:v]fps=30,trim=start_frame={first}:end_frame={last},setpts=PTS-STARTPTS,"
+            + geometry + "settb=1/30,setpts=N[base]")
+    if len(pieces) == 1 and abs(pieces[0][2]-1.0) < 1e-6:
+        body = "[base]null[seq]"
+        seq_frames = n
+    else:
+        if len(pieces) == 1:
+            labels = ["b0"]
+            split = "[base]null[b0]"
+        else:
+            labels = [f"b{i}" for i in range(len(pieces))]
+            split = "[base]split=" + str(len(labels)) + "".join(f"[{l}]" for l in labels)
+        parts = [split]
+        seq_frames = 0
+        for i, ((a, b, s), label) in enumerate(zip(pieces, labels)):
+            text, count = _piece_filter(label, f"o{i}", a-first, b-first, s)
+            parts.append(text)
+            seq_frames += count
+        joined = "".join(f"[o{i}]" for i in range(len(pieces)))
+        parts.append(f"{joined}concat=n={len(pieces)}:v=1:a=0[seq]")
+        body = ";".join(parts)
     if mode == "pingpong":
-        graph = (prefix + "split[f][r];"
-                 f"[r]reverse,trim=start_frame=1:end_frame={n-1},setpts=PTS-STARTPTS[b];"
-                 "[f][b]concat=n=2:v=1:a=0,settb=1/30,setpts=N[seq]")
-        frames = 2*n-2
+        # 往返作用在变速之后的成品时间线上：正放 + 去掉首尾重复的倒放。
+        graph = (base + ";" + body + ";"
+                 "[seq]split[f][r];"
+                 f"[r]reverse,trim=start_frame=1:end_frame={seq_frames-1},setpts=PTS-STARTPTS[b];"
+                 "[f][b]concat=n=2:v=1:a=0,settb=1/30,setpts=N[out]")
+        expected = 2*seq_frames-2
     else:
-        graph = prefix + "settb=1/30,setpts=N[seq]"
-        frames = n
-    # 变速：慢放（speed<1）把每帧 PTS 拉开、由 fps=30 补帧；快放（speed>1）压紧
-    # PTS，多余帧被丢弃。fps 重采样在边界上可能少一帧，用 tpad 补一帧再用 trim
-    # 精确截到 round(帧数/速度)，这样输出时长和用户填的目标时长严格一致。
-    if abs(speed-1.0) < 1e-6:
-        graph += ";[seq]null[out]"
-        expected = frames
-    else:
-        factor = 1.0/speed
-        expected = max(1, round(frames*factor))
-        graph += (f";[seq]setpts=N*{factor:.6f},fps=30,"
-                  f"tpad=stop_mode=clone:stop_duration=0.034,"
-                  f"trim=end_frame={expected},settb=1/30,setpts=N[out]")
+        graph = base + ";" + body + ";[seq]null[out]"
+        expected = seq_frames
     progress = run_ffmpeg(["-i", str(source),
                 "-filter_complex", graph, "-map", "[out]", "-an",
                 "-c:v", "libx264", "-bf", "0", "-preset", "fast", "-crf", "19",
@@ -609,6 +687,7 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
               loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
               full_bleed: bool = Form(True),
               speed: float = Form(1.0, ge=0.25, le=4),
+              segments: str = Form(""),
               audio_start: float = Form(0, ge=0, le=900),
               audio_end: float | None = Form(None, gt=0, le=900)):
     source = task_path(task_id)
@@ -636,7 +715,8 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
             loop = root / "loop.mp4"
             output = root / "mv.mp4"
             loop_duration = make_loop(source, loop, start, full_bleed=full_bleed, end=video_end,
-                                      mode=loop_mode, speed=speed)
+                                      mode=loop_mode, speed=speed,
+                                      segments=parse_speed_segments(segments))
             # Measure decoded audio first: -shortest with a looping copied video
             # can overrun because of muxer buffering. Explicit duration prevents it.
             run_ffmpeg(["-i", str(input_audio), "-map", "0:a:0", "-t", "901",
@@ -675,7 +755,8 @@ def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
                  video_end: float = Form(..., gt=0, le=15),
                  loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
                  full_bleed: bool = Form(True),
-                 speed: float = Form(1.0, ge=0.25, le=4)):
+                 speed: float = Form(1.0, ge=0.25, le=4),
+                 segments: str = Form("")):
     source = task_path(task_id)
     if not source.is_file():
         raise HTTPException(404, "请先生成或恢复H3素材")
@@ -687,7 +768,8 @@ def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
         try:
             output = root / "preview.mp4"
             duration = make_loop(source, output, start, full_bleed=full_bleed,
-                                 end=video_end, mode=loop_mode, speed=speed)
+                                 end=video_end, mode=loop_mode, speed=speed,
+                                 segments=parse_speed_segments(segments))
             os.replace(output, source.with_suffix(".loop-preview.mp4"))
             return {"loop_duration": duration, "video_start": start,
                     "video_end": video_end, "loop_mode": loop_mode, "speed": speed}
