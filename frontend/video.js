@@ -102,7 +102,7 @@ function setBusy(value) {
 }
 // The prompt textarea is the only text source for paid H3 generation.
 $("melancholyPreset").onclick=()=>{
-  $("prompt").value="Use the provided image as the exact first frame and the absolute visual reference throughout the entire 4-second video.\n\nSTRICT MELANCHOLIC EXPRESSION — HIGHEST PRIORITY:\nThe character MUST look quietly sad, melancholic, emotionally withdrawn and deeply wistful at all times. Her expression is subdued, solemn and slightly sorrowful, NEVER happy, cheerful, cute-smiling or excited. Preserve her identity, original eye shape, eyebrows and gaze; convey melancholy through a restrained, unsmiling expression, not exaggerated facial acting. No smile, no raised mouth corners, no laughing, no closed-eye smile, no blush, no tears, no crying and no emotional transitions. The mouth may open and close only very slightly as if singing softly and sadly. No wide mouth opening. Return to the original mouth shape at the end.\n\nMINIMUM MOTION:\nOnly subtle singing mouth movement and ONE extremely slow, almost imperceptible, symmetrical side-to-side body sway over the entire 4 seconds are allowed. Maximum sway is approximately 0.25 degrees to either side. Keep both feet, body anchor and screen position fixed. No stepping, bouncing, nodding, independent head movement, arm movement, blinking, hair movement or clothing flutter. No extra sways, no acceleration, no exaggerated gestures. When uncertain, choose less motion, almost a static illustration.\n\nABSOLUTE VISUAL LOCK:\nDo not change the character's size, position, proportions, identity, hairstyle, outfit, accessories, outlines, colors or art style. The entire background must remain frozen exactly as in the input image: sky, moon, buildings, ground, shadows, lighting, colors, sharpness and every object. No camera movement, zoom, pan, tilt, rotation, crop, reframing, focus change, particles, effects, borders, black bars or new objects.\n\nSEAMLESS LOOP:\nComplete exactly one tiny body-sway cycle in 4 seconds. The first and final frames must visually match the input image, including pose, mouth shape, facial expression, composition and background. No abrupt movement or jump at the loop boundary. If the source expression is neutral, maintain a restrained, sorrowful, unsmiling look with the smallest possible facial change; prioritize matching the original first and last frames.\n\nDo not exercise creative freedom. The ONLY permitted motion is tiny singing mouth movement and one barely perceptible regular body sway. Absolutely no happy expression at any point. Everything else must remain unchanged.";
+  $("prompt").value="Use the provided image as the EXACT first frame.\nEXACTLY ONE CHARACTER. Animate ONLY the existing character in her original position. Never duplicate, replace, enlarge, or redraw her.\nSTRICT EXPRESSION: The character must remain distinctly sad, melancholic, and sorrowful throughout the entire video. Her eyes should convey quiet sadness. Her mouth corners stay neutral or slightly downward. Absolutely no smiling, cheerful, or happy expression.\nSTRICT MOTION:\n- The mouth opens and closes only a few times, slowly and subtly, as if quietly singing a sad song.\n- The body performs a strict left-to-right sway only.\n- The sway must be small, slow, gentle, and regular.\n- Exactly one slow left-right sway cycle over the entire 4-second video.\n- Both feet remain fixed.\n- No forward/backward motion, no twisting, no bouncing, no nodding, no blinking, and no extra gestures.\nKeep her original position, size, proportions, hairstyle, clothing, and art style unchanged.\nKeep the entire background and camera completely static. No zoom, reframing, lighting changes, or additional elements.\nThe first and final frames MUST be visually identical to the input image.\nSTRICTLY follow these instructions. No creative freedom. Only animate the existing character in place with a genuinely melancholic expression, very few subtle mouth movements, and one small, slow, strict left-right body sway. Absolutely no other changes.";
   $("h3Audit").hidden=true;
   status("已应用严格忧郁预设，可直接编辑；生成只发送当前输入框原文。");
 };
@@ -369,13 +369,33 @@ $("preview").onloadedmetadata=()=>{
     updateLoopInfo();
   }
 };
+// 逐 0.01 秒 / 逐帧精确定位 H3 原始素材。
+function updatePlayerTime(){
+  const player=$("preview");
+  const t=Number.isFinite(player.currentTime)?player.currentTime:0;
+  $("playerTime").textContent=(Math.floor(t*100)/100).toFixed(2);
+}
+function seekBy(delta){
+  const player=$("preview");
+  if(!sourceReady||!Number.isFinite(player.duration))return;
+  player.pause();
+  const max=Number.isFinite(player.duration)?player.duration:4;
+  player.currentTime=Math.max(0,Math.min(max,Math.floor((player.currentTime+delta)*100)/100));
+  updatePlayerTime();
+}
+$("preview").addEventListener("timeupdate",updatePlayerTime);
+$("preview").addEventListener("seeked",updatePlayerTime);
+$("seekBack").onclick=()=>seekBy(-0.01);
+$("seekFwd").onclick=()=>seekBy(0.01);
+$("frameBack").onclick=()=>seekBy(-1/30);
+$("frameFwd").onclick=()=>seekBy(1/30);
 for(const id of ["start","videoEnd","loopMode"]) $(id).addEventListener("input",updateLoopInfo);
 for(const [button,field] of [["markVideoStart","start"],["markVideoEnd","videoEnd"]]){
   $(button).onclick=()=>{
     const player=$("preview");
     if(!sourceReady||!Number.isFinite(player.duration))return;
     const time=Math.min(4,player.duration,player.currentTime);
-    $(field).value=(Math.floor(time*100)/100).toFixed(2);updateLoopInfo();
+    $(field).value=(Math.floor(time*100)/100).toFixed(2);updatePlayerTime();updateLoopInfo();
   };
 }
 function loopForm(range){

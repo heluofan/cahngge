@@ -495,3 +495,7 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
 .voice-style-panel .style-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:20px; }
 .voice-style-panel .setting p { font-size:11px; }
 .voice-style-panel .setting-label { font-size:12px; }
+.frame-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0; }
+.frame-controls .frame-label { font-size:11px; color:var(--muted); margin-right:4px; }
+.frame-controls .frame-label b { color:var(--pink); font-variant-numeric:tabular-nums; }
+.frame-controls button { padding:5px 9px; font-size:11px; }
