@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.audio_pipeline import find_demucs_stems
+from backend.voice_style import VoiceStyle
 from backend.rvc_assets import validate_rvc_hubert_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -585,6 +586,13 @@ async def create_conversion(
     source_is_vocal: bool = Form(False),
     output_vocal_only: bool = Form(True),
     pitch_shift: int = Form(0),
+    formant_scale: float = Form(1.0),
+    brightness_db: float = Form(0.0),
+    warmth_db: float = Form(0.0),
+    index_rate: float = Form(0.55),
+    protect: float = Form(0.40),
+    rms_mix_rate: float = Form(0.25),
+    f0_method: str = Form("rmvpe"),
     diffusion_steps: int = Form(40),
     output_format: str = Form("mp3"),
     output_dir: str = Form("outputs"),
@@ -603,6 +611,12 @@ async def create_conversion(
         raise HTTPException(status_code=400, detail="请确认你有权使用上传的歌曲及当前选择的角色音色资源。")
     if pitch_shift < -12 or pitch_shift > 12:
         raise HTTPException(status_code=400, detail="音高调整范围为 -12 到 +12 半音。")
+    try:
+        style = VoiceStyle(formant_scale, brightness_db, warmth_db, index_rate, protect, rms_mix_rate, f0_method)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if engine != "rvc" and style != VoiceStyle():
+        raise HTTPException(status_code=400, detail="音色调节面板仅支持 RVC 模式。")
     if diffusion_steps < 20 or diffusion_steps > 60:
         raise HTTPException(status_code=400, detail="扩散步数范围为 20 到 60。")
     if output_format not in {"wav", "mp3"}:
@@ -657,6 +671,8 @@ async def create_conversion(
             "source_type": "video" if is_video_upload else "audio",
             "output_mode": "vocal_only" if output_vocal_only else "vocal_plus_instrumental",
             "duration_seconds": round(duration, 2),
+            "voice_style": style.as_dict(),
+            "pitch_shift": pitch_shift,
             "created_at": now_iso(),
             "updated_at": now_iso(),
             "logs": [],
@@ -672,6 +688,7 @@ async def create_conversion(
         source_is_vocal,
         output_vocal_only,
         pitch_shift,
+        style,
         diffusion_steps,
         output_format,
         display_name,
@@ -688,6 +705,7 @@ def process_job(
     source_is_vocal: bool,
     output_vocal_only: bool,
     pitch_shift: int,
+    style: VoiceStyle,
     diffusion_steps: int,
     output_format: str,
     display_name: str,
@@ -880,10 +898,10 @@ def process_job(
                         "--output", str(converted_vocal),
                         "--speaker-id", "0",
                         "--pitch", str(pitch_shift),
-                        "--f0-method", "rmvpe",
-                        "--index-rate", "0.55",
-                        "--rms-mix-rate", "0.25",
-                        "--protect", "0.40",
+                        "--f0-method", style.f0_method,
+                        "--index-rate", str(style.index_rate),
+                        "--rms-mix-rate", str(style.rms_mix_rate),
+                        "--protect", str(style.protect),
                     ],
                     cwd=RVC_DIR,
                     stage="converting",
@@ -894,7 +912,8 @@ def process_job(
                 add_log(
                     job_id,
                     "[RVC 配置] 使用模型配套的 Pallas 推理入口；"
-                    "RVC v2 / 40 kHz / RMVPE / index=0.55 / protect=0.40 / RMS=0.25。",
+                    f"RVC v2 / 40 kHz / {style.f0_method} / index={style.index_rate} / "
+                    f"protect={style.protect} / RMS={style.rms_mix_rate} / pitch={pitch_shift}。",
                 )
             else:
                 converted_dir = job_dir / "converted"
@@ -927,6 +946,21 @@ def process_job(
 
             artifact_paths["converted_vocal"] = str(converted_vocal)
             update_job(job_id, artifact_paths=artifact_paths)
+            if engine == "rvc" and style.needs_postprocess:
+                styled_vocal = job_dir / "styled-vocal.wav"
+                update_job(job_id, stage="converting", progress=76, message="正在调节共振峰和音色。")
+                run_command(job_id, [
+                    str(RVC_PYTHON), str(ROOT / "scripts" / "style_vocal.py"),
+                    "--input", str(converted_vocal), "--output", str(styled_vocal),
+                    "--formant-scale", str(style.formant_scale),
+                    "--brightness-db", str(style.brightness_db),
+                    "--warmth-db", str(style.warmth_db),
+                ], cwd=ROOT, stage="converting")
+                converted_vocal_levels = assert_audio_present(job_id, "调节后人声", styled_vocal)
+                artifact_paths["styled_vocal"] = str(styled_vocal)
+                update_job(job_id, artifact_paths=artifact_paths)
+                converted_vocal = styled_vocal
+                add_log(job_id, f"[音色调节] 共振峰 {style.formant_scale:.2f}×；亮度 {style.brightness_db:+.1f}dB；低频温暖度 {style.warmth_db:+.1f}dB。")
             converted_duration = probe_duration(converted_vocal)
             duration_tolerance = max(1.5, source_vocal_duration * 0.015)
             if abs(converted_duration - source_vocal_duration) > duration_tolerance:
@@ -1097,7 +1131,7 @@ def get_job(job_id: str) -> dict[str, Any]:
     payload["artifacts"] = {
         name: f"/api/jobs/{job_id}/artifacts/{name}"
         for name, path in artifact_paths.items()
-        if name in {"source_vocal", "converted_vocal", "instrumental"}
+        if name in {"source_vocal", "converted_vocal", "styled_vocal", "instrumental"}
         and Path(path).is_file()
     }
     return payload
@@ -1110,6 +1144,7 @@ def download_job_artifact(job_id: str, artifact_name: str) -> FileResponse:
     allowed = {
         "source_vocal": "分离后原始人声.wav",
         "converted_vocal": "RVC转换后人声.wav",
+        "styled_vocal": "音色调节后人声.wav",
         "instrumental": "分离后伴奏.wav",
     }
     if artifact_name not in allowed:

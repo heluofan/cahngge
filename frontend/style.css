@@ -485,3 +485,13 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
     width: 100%;
   }
 }
+
+/* Optional RVC voice styling. */
+.voice-style-panel { margin: 20px 0; padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel-2); }
+.voice-style-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:18px; flex-wrap:wrap; }
+.voice-style-head h4 { margin:0 0 4px; font-size:14px; }
+.voice-style-head p,.style-note { color:var(--muted); font-size:11px; line-height:1.6; margin:4px 0; }
+.voice-style-panel select { color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px; max-width:100%; }
+.voice-style-panel .style-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:20px; }
+.voice-style-panel .setting p { font-size:11px; }
+.voice-style-panel .setting-label { font-size:12px; }

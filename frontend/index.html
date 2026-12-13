@@ -152,7 +152,7 @@
             <div class="setting-label"><span>音高调整</span><b id="pitchValue">0 半音</b></div>
             <input id="pitchRange" type="range" min="-12" max="12" step="1" value="0">
             <div class="range-labels"><span>-12 · 降低</span><span>+12 · 升高</span></div>
-            <p>默认保留原唱音高，不建议一开始就调整。</p>
+            <p>女声先试 0；想更轻盈可先调共振峰。音高改变歌曲调性，混伴奏时尤其注意。</p>
           </div>
           <div class="setting format-setting">
             <div class="setting-label"><span>导出格式</span></div>
@@ -163,6 +163,27 @@
             <p>MP3 文件更小；WAV 适合后期制作。</p>
           </div>
         </div>
+        <section id="voiceStylePanel" class="voice-style-panel hidden" aria-label="RVC 音色调节">
+          <div class="voice-style-head"><div><h4>角色音色 · 可爱 / 幼态</h4><p>原版为默认。选择预设后仍可自由微调；预设不改变歌曲音高。</p></div>
+            <select id="voicePreset" aria-label="音色预设"><option value="original" selected>原版（默认）</option><option value="cute">轻微可爱（推荐）</option><option value="soft">软萌少女</option><option value="young">明显幼态</option><option value="custom">自定义</option></select></div>
+          <div class="settings-grid style-grid">
+            <div class="setting"><div class="setting-label"><span>幼态化 · 共振峰</span><b id="formantValue">1.00×</b></div>
+              <input id="formantRange" type="range" min="0.90" max="1.20" step="0.01" value="1.00"><div class="range-labels"><span>0.90 · 成熟</span><span>1.20 · 幼态</span></div><p>建议 1.03–1.10，先试 1.06；1.12 以上可能失真。不改变目标旋律与时长。</p></div>
+            <div class="setting"><div class="setting-label"><span>清亮度 · 高频 EQ</span><b id="brightnessValue">0.0 dB</b></div>
+              <input id="brightnessRange" type="range" min="-4" max="4" step="0.5" value="0"><div class="range-labels"><span>柔和</span><span>明亮</span></div><p>建议 0～+1.5 dB；太高会刺耳。降低可减弱尖锐感。</p></div>
+            <div class="setting"><div class="setting-label"><span>温暖度 · 低频 EQ</span><b id="warmthValue">0.0 dB</b></div>
+              <input id="warmthRange" type="range" min="-4" max="4" step="0.5" value="0"><div class="range-labels"><span>轻薄</span><span>温暖</span></div><p>建议 -0.5～-2 dB 让声音轻盈；过低会单薄。EQ 不是年龄模型。</p></div>
+            <div class="setting"><div class="setting-label"><span>角色特征检索 · Index</span><b id="indexValue">0.55</b></div>
+              <input id="indexRange" type="range" min="0" max="1" step="0.05" value="0.55"><div class="range-labels"><span>不检索</span><span>强检索</span></div><p>建议 0.35–0.65；原版 0.55。若有电音或吞字，先试 0.30 或 0。非年龄控制。</p></div>
+            <div class="setting"><div class="setting-label"><span>辅音保护 · Protect</span><b id="protectValue">0.40</b></div>
+              <input id="protectRange" type="range" min="0" max="0.5" step="0.05" value="0.40"><div class="range-labels"><span>强保护</span><span>关闭保护</span></div><p>建议 0.25–0.40；较低更保留输入辅音，0.50 关闭保护。</p></div>
+            <div class="setting"><div class="setting-label"><span>响度包络 · RMS</span><b id="rmsValue">0.25</b></div>
+              <input id="rmsRange" type="range" min="0" max="1" step="0.05" value="0.25"><div class="range-labels"><span>接近原唱</span><span>接近生成</span></div><p>建议 0.20–0.40，原版 0.25；不直接改变年龄或音高。</p></div>
+            <div class="setting"><div class="setting-label"><span>音高提取算法</span></div>
+              <select id="f0Method" aria-label="音高提取算法"><option value="rmvpe" selected>RMVPE（推荐）</option><option value="pm">PM（对照）</option><option value="fcpe">FCPE（实验）</option></select><p>先用 RMVPE；音高跟踪错误时再对照其他算法。</p></div>
+          </div>
+          <p class="style-note">建议先用 10–20 秒清唱试听。预设是试听起点，不是针对若叶睦实测的最优值；原版 RVC 人声与调节后人声可分别试听/下载。</p>
+        </section>
         <label class="check-row rights-row">
           <input id="rightsConsent" type="checkbox">
           <span>我确认拥有上传歌曲及所选角色音色资源的必要使用权限，并会遵守相关平台和版权规定。</span>

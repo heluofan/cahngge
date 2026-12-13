@@ -30,6 +30,10 @@ jobs:
         run: python -c "import local_app; assert local_app.app"
       - name: Check browser JavaScript
         run: node --check frontend/app.js
+      - name: Install CPU vocal styling test dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install numpy soundfile 'praat-parselmouth>=0.4.5,<1'
       - name: Run audio pipeline unit tests
         run: python -m unittest discover -s tests -p 'test_*.py' -v
       - name: Check installer syntax

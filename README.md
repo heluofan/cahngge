@@ -213,3 +213,10 @@ ssh -p 11079 heluofan@112.27.96.69
 - 不要把服务器的 8088 / 8099 端口映射到公网。
 - 本机控制台仅绑定回环地址，不应改成 `0.0.0.0` 对局域网或公网开放。
 - 只处理自己拥有或获得必要授权的歌曲、录音和音色模型；不要用于冒充真实人物或误导听众。
+
+
+## RVC 音色调节（可爱 / 幼态）
+
+默认“原版”完全保留已有 RVC 参数和音频链路。轻微可爱预设使用共振峰 1.06、清亮度 +1 dB、温暖度 -0.5 dB；软萌预设使用 1.09、+0.5、-1；明显幼态预设使用 1.12、+0.5、-1.5。预设不重置音高。它们是试听起点，不是模型实测最优值。
+
+共振峰使用现有 RVC 环境中的 Praat/Parselmouth Change gender，固定 pitch median=0、pitch range=1、duration=1，参考 [Praat 官方说明](https://praat.org/manual/Sound__Change_gender___.html)。EQ 使用现有 FFmpeg 的 treble/bass 滤波器。后处理可关闭，原版 RVC WAV 与调节后 WAV 分别保留。RVC Index、Protect、RMS 和 F0 也可独立调整。先用短清唱做试听。若缺少依赖，在服务器项目目录执行 `.venv-rvc/bin/python -m pip install 'praat-parselmouth>=0.4.5,<1' soundfile`；正常执行过 install_rvc.sh 的环境已经包含这些依赖。

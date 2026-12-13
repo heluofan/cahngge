@@ -48,8 +48,8 @@ function updateSourceModeHint() {
   const inputHint = inputIsVocal
     ? "你已声明输入文件本身就是分离好的纯人声；只有 vocals.wav 这类文件才勾选。完整抖音视频/歌曲必须保持关闭，否则伴奏会直接进入 RVC。"
     : video
-      ? "完整视频：服务器先提取音轨，再用 BS-Roformer 提取人声；不要勾选「输入已经是纯人声」。"
-      : "完整歌曲：服务器先用 BS-Roformer 提取人声；如果上传的是已分离 vocals.wav，才勾选「输入已经是纯人声」。";
+      ? "完整视频：服务器先提取音轨，再用 服务器配置的分离模型提取人声；不要勾选「输入已经是纯人声」。"
+      : "完整歌曲：服务器先用 服务器配置的分离模型提取人声；如果上传的是已分离 vocals.wav，才勾选「输入已经是纯人声」。";
   const outputHint = outputIsVocalOnly
     ? "成品只保留转换后的人声，不混入伴奏（推荐先这样试听）。"
     : "成品会尝试把原伴奏混回转换后的人声。";
@@ -294,6 +294,7 @@ async function refreshProfile() {
     const profile = (data.profiles || []).find((item) => item.id === "wakaba-mutsumi");
     profileReady = Boolean(profile && profile.ready);
     profileEngine = profile ? profile.engine : null;
+    $("voiceStylePanel").classList.toggle("hidden", profileEngine !== "rvc");
     $("profileBadge").classList.toggle("ready", profileReady);
     $("profileBadge").classList.toggle("pending", !profileReady);
     if (profileEngine === "rvc") {
@@ -728,6 +729,35 @@ $("pitchRange").addEventListener("input", () => {
   const value = Number($("pitchRange").value);
   $("pitchValue").textContent = (value > 0 ? "+" : "") + value + " 半音";
 });
+const voicePresets = {
+  original: [1.00, 0, 0, 0.55, 0.40, 0.25, "rmvpe"],
+  cute: [1.06, 1.0, -0.5, 0.55, 0.40, 0.25, "rmvpe"],
+  soft: [1.09, 0.5, -1.0, 0.55, 0.35, 0.25, "rmvpe"],
+  young: [1.12, 0.5, -1.5, 0.55, 0.35, 0.25, "rmvpe"],
+};
+const styleControls = [
+  ["formantRange", "formantValue", 2, "×"], ["brightnessRange", "brightnessValue", 1, " dB"],
+  ["warmthRange", "warmthValue", 1, " dB"], ["indexRange", "indexValue", 2, ""],
+  ["protectRange", "protectValue", 2, ""], ["rmsRange", "rmsValue", 2, ""],
+];
+function updateVoiceStyleLabels() {
+  for (const [id, label, digits, suffix] of styleControls) {
+    const v = Number($(id).value);
+    $(label).textContent = (suffix === " dB" && v > 0 ? "+" : "") + v.toFixed(digits) + suffix;
+  }
+}
+for (const [id] of styleControls) {
+  $(id).addEventListener("input", () => { $("voicePreset").value = "custom"; updateVoiceStyleLabels(); });
+}
+$("f0Method").addEventListener("change", () => { $("voicePreset").value = "custom"; });
+$("voicePreset").addEventListener("change", () => {
+  const values = voicePresets[$("voicePreset").value];
+  if (!values) return;
+  styleControls.forEach(([id], i) => { $(id).value = String(values[i]); });
+  $("f0Method").value = values[6];
+  updateVoiceStyleLabels();
+});
+updateVoiceStyleLabels();
 const dropZone = $("dropZone");
 dropZone.addEventListener("dragover", (event) => {
   event.preventDefault();
@@ -790,7 +820,8 @@ async function renderJobArtifacts(job) {
 
   const labels = {
     source_vocal: "分离后原始人声（RVC 输入）",
-    converted_vocal: "RVC 转换后人声（未混伴奏）",
+    converted_vocal: "RVC 原版转换人声（音色后处理前）",
+    styled_vocal: "音色调节后人声（未混伴奏）",
     instrumental: "分离出的伴奏",
   };
   for (const [name, path] of entries) {
@@ -895,6 +926,11 @@ $("convertBtn").addEventListener("click", async () => {
   body.append("source_is_vocal", $("vocalOnly").checked ? "true" : "false");
   body.append("output_vocal_only", $("outputVocalOnly").checked ? "true" : "false");
   body.append("pitch_shift", $("pitchRange").value);
+  if (profileEngine === "rvc") {
+    const fields = ["formant_scale", "brightness_db", "warmth_db", "index_rate", "protect", "rms_mix_rate"];
+    styleControls.forEach(([id], i) => body.append(fields[i], $(id).value));
+    body.append("f0_method", $("f0Method").value);
+  }
   body.append("diffusion_steps", $("stepsRange").value);
   body.append("output_format", document.querySelector('input[name="format"]:checked').value);
   body.append("output_dir", selectedOutputPath);
