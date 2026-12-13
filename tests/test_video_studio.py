@@ -49,6 +49,59 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             v.extract_character(Image.new("RGB",(768,768),(33,44,55)),"green")
 
+    def test_small_and_near_edge_subject_without_overflow(self):
+        from PIL import Image, ImageDraw
+        for key,color in (("green",(0,255,0)),("blue",(0,0,255)),("magenta",(255,0,255))):
+            matte=Image.new("RGB",(768,768),color)
+            ImageDraw.Draw(matte).rectangle((2,300,41,379),fill=(220,180,170))
+            subject=v.extract_character(matte,key)
+            self.assertEqual(subject.size,(40,80))
+            self.assertEqual(subject.getpixel((20,40)),(220,180,170,255))
+            ImageDraw.Draw(matte).rectangle((0,300,1,379),fill=(220,180,170))
+            with self.assertRaises(HTTPException):
+                v.extract_character(matte,key)
+
+    def test_longest_good_run(self):
+        self.assertEqual(v.longest_good_run([0,1,5,6,7,9]),[5,6,7])
+        self.assertEqual(v.longest_good_run([]),[])
+
+    def test_recover_non_square_video_and_bad_frames(self):
+        import tempfile, json, io, base64
+        from pathlib import Path
+        from PIL import Image, ImageDraw
+        def uri(img):
+            b=io.BytesIO()
+            img.save(b,format="PNG")
+            return "data:image/png;base64,"+base64.b64encode(b.getvalue()).decode()
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            first=Image.new("RGB",(768,768),(0,255,0))
+            ImageDraw.Draw(first).rectangle((340,300,379,379),fill=(220,180,170))
+            bg=Image.new("RGB",(640,360),(33,44,55))
+            layer=v.CharacterLayer(background=uri(bg),preview=uri(bg),key_color="green",x=.66,bottom=.94,height=.43,width=.16)
+            v.validate_layer(layer,uri(first),"16:9")
+            meta=root/"retry.layout.json"
+            meta.write_text(json.dumps({"layer":layer.model_dump(),"input":uri(first)}))
+            valid=Image.new("RGB",(640,360),(0,255,0))
+            ImageDraw.Draw(valid).rectangle((300,140,339,219),fill=(220,180,170))
+            bad=Image.new("RGB",(640,360),(0,255,0))
+            ImageDraw.Draw(bad).rectangle((0,140,39,219),fill=(220,180,170))
+            for i in range(120):
+                (bad if i>=70 else valid).save(root/f"src-{i:03d}.png")
+            raw=root/"retry.h3.mp4"
+            v.run_ffmpeg(["-framerate","30","-i",str(root/"src-%03d.png"),"-c:v","libx264","-pix_fmt","yuv420p",str(raw)])
+            with patch.object(v,"STORE",root), patch.object(v,"upstream",new=AsyncMock()) as upstream:
+                import asyncio
+                result=asyncio.run(v.status("retry"))
+                self.assertTrue(result["ready"])
+                self.assertTrue(result["layout_report"]["salvaged"])
+                self.assertGreaterEqual(result["layout_report"]["longest_valid_run"],31)
+                upstream.assert_not_awaited()
+            v.run_ffmpeg(["-i",str(root/"retry.mp4"),"-frames:v","1","-pix_fmt","rgb24","-f","rawvideo",str(root/"frame.rgb")])
+            frame=Image.frombytes("RGB",(640,360),(root/"frame.rgb").read_bytes())
+            self.assertTrue(all(abs(a-b)<10 for a,b in zip(frame.getpixel((100,100)),(33,44,55))))
+            self.assertTrue(all(abs(a-b)<18 for a,b in zip(frame.getpixel((422,280)),(220,180,170))))
+
     def test_explicit_aspect_ratios(self):
         for ratio in ("16:9", "21:9", "4:3", "1:1", "3:4", "9:16"):
             p = v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], ratio=ratio))

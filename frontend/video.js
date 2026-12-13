@@ -280,10 +280,13 @@ function readImage(file) {
   });
 }
 async function poll(id, run, connection) {
+  $("rawVideoLink").href=base+"/tasks/"+encodeURIComponent(id)+"/raw";
+  $("rawVideoLink").hidden=false;
   for (let i=0; i<240 && run===generation; i++) {
     const result = await call("/tasks/" + encodeURIComponent(id), connection);
     if (run!==generation) return;
-    status("任务 " + id + " · " + result.status);
+    const report=result.layout_report||{};
+    status("任务 " + id + " · " + result.status + (report.salvaged ? "；已用连续有效片段制作循环（有效 "+report.valid_frames+"/"+report.total_frames+" 帧，最长连续 "+report.longest_valid_run+" 帧）" : ""));
     if (result.ready) {
       const url = base + "/tasks/" + encodeURIComponent(id) + "/video";
       $("preview").src = url; $("preview").hidden = false;
@@ -308,7 +311,7 @@ $("generate").onclick = async () => {
   const frame=selectedMatte, layer=selectedLayer, ratio=$("ratio").value;
   const raw = $("prompt").value;
   if (!raw.trim()) return status("请填写视频描述");
-  setBusy(true); resetPreview(); const run = ++generation;
+  setBusy(true); resetPreview(); $("rawVideoLink").hidden=true; task=""; const run = ++generation;
   try {
     await ensureSaved();
     const connection = h3();

@@ -229,7 +229,7 @@ def h3_payload(req: Generation) -> dict:
             "这是绿幕抠像素材，只有人物动画有效。"
             f"背景始终为均匀平直的{color}色幕，铺满整个画面，无色差、无渐变、无阴影、无环境、无光效、无字幕、无其他对象。"
             "保持参考图人物的身份、五官、服饰、颜色和身体比例完全不变，动作幅度自然，不要为了把整个人塞进画面而把人物缩小。"
-            "人物占画面的大小与参考图一致即可；允许人物超出画面边缘被裁切，构图与位置会在后期重新调整，不要自行缩放或后退。"
+            "人物占画面的大小与参考图一致即可；保留头部、双脚和完整身形，不要主动放大或缩小，尽量保持原图留出的色幕安全边距。最终大小及位置由本地合成决定。"
             "人物站位固定：不平移、不转身、不改变朝向、不靠近或远离镜头，身体重心不发生位移。"
             "相机绝对静止，不推拉、不变焦、不摇移、不切镜。"
             "人物原地唱歌：上半身随节奏做轻微左右摆动，肩膀自然起伏；头部保持基本朝前，只做很小幅度的跟随晃动；"
@@ -442,6 +442,14 @@ async def save_video(url: str, destination: Path):
 async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
                  x_h3_base: Annotated[str | None, Header()] = None):
     path = task_path(task_id)
+    raw_path = path.with_suffix(".h3.mp4")
+    if layer_path(path).is_file() and raw_path.is_file():
+        if not path.is_file():
+            await asyncio.to_thread(compose_character_video, raw_path, path, layer_path(path))
+        report = layer_report(path)
+        return {"task_id": task_id, "status": "succeeded", "duration": report.get("duration", 4),
+                "ready": True, "layout_report": report,
+                "publish_state": publish_state(mv_path(task_id)), "mv_ready": mv_path(task_id).is_file()}
     endpoint = x_h3_base or read_settings()["h3_base"]
     key = resolve_model_key("h3", x_h3_key, endpoint)
     data = await upstream("GET", api_base(endpoint, H3, "h3") + "/query/video_generation/" + task_id,
@@ -463,7 +471,16 @@ async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
             await save_video(url, path)
     return {"task_id": task_id, "status": state, "duration": task.get("duration"),
             "error": task.get("error"), "ready": state == "succeeded" and path.is_file(),
+            "layout_report": layer_report(path),
             "publish_state": publish_state(mv_path(task_id)), "mv_ready": mv_path(task_id).is_file()}
+
+
+@router.get("/tasks/{task_id}/raw")
+def raw_video(task_id: str):
+    path = task_path(task_id).with_suffix(".h3.mp4")
+    if not path.is_file():
+        raise HTTPException(404, "本机尚未保存 H3 原始素材")
+    return FileResponse(path, media_type="video/mp4")
 
 
 @router.get("/tasks/{task_id}/video")
@@ -536,7 +553,7 @@ def validate_layer(layer: CharacterLayer, first_frame: str, ratio: str):
 def extract_character(image, key_color: str):
     import numpy as np
     from PIL import Image
-    arr = np.asarray(image.convert("RGB"), dtype=np.int16)
+    arr = np.asarray(image.convert("RGB"), dtype=np.int32)
     r, g, b = arr[:,:,0], arr[:,:,1], arr[:,:,2]
     if key_color == "green":
         score = g - np.maximum(r,b)
@@ -544,24 +561,37 @@ def extract_character(image, key_color: str):
         score = np.minimum(r,b) - g
     else:
         score = b - np.maximum(r,g)
-    # A uniform chroma backdrop must cover almost all of the outer edge.
-    # A zoomed/cropped character or a regenerated scene is rejected.
-    edge = np.concatenate((score[:4,:].ravel(),score[-4:,:].ravel(),
-                           score[:,:4].ravel(),score[:,-4:].ravel()))
-    if np.mean(edge > 65) < .97:
-        raise HTTPException(422, "H3 色幕不完整或人物出画，无法可靠抠像；已保留原始任务，不自动重试扣费")
-    alpha = np.clip((85-score)*255/55,0,255).astype(np.uint8)
+    # Floating-point ramp avoids signed integer overflow on saturated keys.
+    alpha = (np.clip((85.0-score)/55.0, 0, 1)*255).astype(np.uint8)
+    foreground = alpha > 100
+    # Ignore isolated edge speckles; do not mistake a 1–3px safe margin
+    # for actual clipping. Check the original image, never padded frames.
+    min_row = max(2, round(image.width*.003))
+    min_col = max(2, round(image.height*.003))
+    ys = np.flatnonzero(foreground.sum(axis=1) >= min_row)
+    xs = np.flatnonzero(foreground.sum(axis=0) >= min_col)
+    if not len(xs) or not len(ys):
+        raise HTTPException(422, "色幕内未检测到人物")
+    x0,y0,x1,y1=int(xs[0]),int(ys[0]),int(xs[-1])+1,int(ys[-1])+1
+    w,h=x1-x0,y1-y0
+    if w<12 or h<24 or int(foreground[y0:y1,x0:x1].sum())<120:
+        raise HTTPException(422, f"人物有效像素不足（{w}×{h}），无法可靠放大")
+    # Reject real clipping, rather than a small person or close-to-edge
+    # silhouette. Edge contact with meaningful foreground is not repairable.
+    if ((x0==0 and foreground[:,0].sum()>=min_col)
+        or (x1==image.width and foreground[:,-1].sum()>=min_col)
+        or (y0==0 and foreground[0,:].sum()>=min_row)
+        or (y1==image.height and foreground[-1,:].sum()>=min_row)):
+        raise HTTPException(422, f"人物确实接触原视频边界（{w}×{h}），可能被裁切")
+    edge = np.concatenate((score[0,:],score[-1,:],score[:,0],score[:,-1]))
+    if np.mean(edge > 65) < .93:
+        raise HTTPException(422, "H3 色幕边缘不均匀，无法可靠抠像")
+    if np.mean(score > 65) < .08:
+        raise HTTPException(422, "H3 色幕有效区域不足")
     mask = Image.fromarray(alpha, "L")
-    bbox = mask.point(lambda p: 255 if p > 100 else 0).getbbox()
-    if not bbox:
-        raise HTTPException(422, "H3 未生成可用的人物")
-    x0,y0,x1,y1=bbox
-    if x1-x0 < image.width*.08 or y1-y0 < image.height*.18 or x0<4 or y0<4 or x1>image.width-4 or y1>image.height-4:
-        raise HTTPException(422, "H3 人物过小或被裁切，无法保留完整构图")
-    # Do not stretch the character; constrain it within the chosen layout box.
     rgba=image.convert("RGBA")
     rgba.putalpha(mask)
-    return rgba.crop(bbox)
+    return rgba.crop((x0,y0,x1,y1))
 
 
 def place_character(background, character, layer: CharacterLayer):
@@ -577,6 +607,28 @@ def place_character(background, character, layer: CharacterLayer):
     return result.convert("RGB")
 
 
+def layer_report_path(path: Path) -> Path:
+    return path.with_suffix(".layout-result.json")
+
+
+def layer_report(path: Path) -> dict:
+    try:
+        return json.loads(layer_report_path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def longest_good_run(indices: list[int]) -> list[int]:
+    best, run = [], []
+    for index in indices:
+        if run and index != run[-1]+1:
+            if len(run)>len(best):
+                best=run
+            run=[]
+        run.append(index)
+    return run if len(run)>len(best) else best
+
+
 def compose_character_video(raw_path: Path, output: Path, metadata: Path):
     from PIL import Image
     if not LAYER_LOCK.acquire(blocking=False):
@@ -590,28 +642,53 @@ def compose_character_video(raw_path: Path, output: Path, metadata: Path):
         first=load_layer_image(data["input"])
         original=extract_character(first,layer.key_color)
         with tempfile.TemporaryDirectory(dir=output.parent) as temp:
-            root=Path(temp); raw=root/"decoded.rgb"; frames=root/"composed.rgb"; encoded=root/"final.mp4"
-            side=768
+            root=Path(temp); frames=root/"composed.rgb"; encoded=root/"final.mp4"
+            # Preserve actual geometry; black padding itself was previously
+            # treated as foreground when the gateway returned non-square video.
             run_ffmpeg(["-i",str(raw_path),"-map","0:v:0","-an","-t","4","-vf",
-                        f"fps=30,scale={side}:{side}:force_original_aspect_ratio=decrease,pad={side}:{side}:(ow-iw)/2:(oh-ih)/2",
-                        "-pix_fmt","rgb24","-f","rawvideo",str(raw)])
-            size=side*side*3
-            count=0
-            with raw.open("rb") as src, frames.open("wb") as dst:
-                while frame:=src.read(size):
-                    if len(frame)!=size:
-                        raise HTTPException(422,"H3 视频帧不完整")
-                    subject=extract_character(Image.frombytes("RGB",(side,side),frame),layer.key_color)
+                        "fps=30,scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                        "-frames:v","120","-threads","1",str(root/"frame-%03d.png")])
+            decoded=sorted(root.glob("frame-*.png"))
+            good=[]; errors={}
+            for i,p in enumerate(decoded):
+                try:
+                    with Image.open(p) as image:
+                        subject=extract_character(image,layer.key_color)
                     relative=(subject.width/subject.height)/(original.width/original.height)
                     if not .55 <= relative <= 1.8:
-                        raise HTTPException(422,"H3 人物身形变化过大，拒绝合成错误构图")
-                    dst.write(place_character(background,subject,layer).tobytes())
-                    count+=1
-            if count<105:
-                raise HTTPException(422,"H3 素材不足以制作完整循环")
+                        raise HTTPException(422,"人物宽高比变化过大")
+                    # Keep the user-selected anchor and size; the H3 scale is irrelevant.
+                    place_character(background,subject,layer).save(root/f"good-{i:03d}.png")
+                    good.append(i)
+                except HTTPException as exc:
+                    msg=str(exc.detail)
+                    # Aggregate by cause instead of logging a full image or request.
+                    reason=msg.split("（")[0]
+                    errors[reason]=errors.get(reason,0)+1
+            if len(decoded)<31:
+                raise HTTPException(422,"H3 素材不足31帧，无法制作2秒往返循环；原始视频已保存")
+            best=longest_good_run(good)
+            if len(best)<31:
+                causes="；".join(f"{k} {v}帧" for k,v in errors.items())
+                raise HTTPException(422,f"抠像有效帧 {len(good)}/{len(decoded)}，最长连续有效段 {len(best)} 帧（至少31帧）；{causes}。原始视频已保存，请查看原始素材")
+            if len(good)==len(decoded) and len(decoded)>=105:
+                order=good
+            else:
+                # A continuous 1s+ usable segment is enough for the intended
+                # ping-pong MV. Never splice disjoint frames into a jump cut.
+                cycle=best+best[-2:0:-1]
+                order=[cycle[i%len(cycle)] for i in range(120)]
+            with frames.open("wb") as dst:
+                for i in order:
+                    with Image.open(root/f"good-{i:03d}.png") as img:
+                        dst.write(img.convert("RGB").tobytes())
             run_ffmpeg(["-f","rawvideo","-pix_fmt","rgb24","-s",f"{background.width}x{background.height}",
                         "-r","30","-i",str(frames),"-an","-c:v","libx264","-bf","0",
                         "-preset","fast","-crf","18","-pix_fmt","yuv420p","-movflags","+faststart",str(encoded)])
+            report={"valid_frames":len(good),"total_frames":len(decoded),"longest_valid_run":len(best),
+                    "salvaged":len(order)!=len(decoded) or len(good)!=len(decoded),
+                    "duration":len(order)/30,"rejected":errors}
+            layer_report_path(output).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
             os.replace(encoded,output)
     finally:
         LAYER_LOCK.release()
