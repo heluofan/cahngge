@@ -181,6 +181,14 @@
             <div class="setting"><div class="setting-label"><span>音高提取算法</span></div>
               <select id="f0Method" aria-label="音高提取算法"><option value="rmvpe" selected>RMVPE（推荐）</option><option value="pm">PM（对照）</option><option value="fcpe">FCPE（实验）</option></select><p>先用 RMVPE；音高跟踪错误时再对照其他算法。</p></div>
           </div>
+          <div class="source-mode">
+            <div><b>局部纠错 · 仅 RMVPE</b><small>检查高音误跳、恢复清音保护。命中时同模型多跑一次，关闭可对照。</small></div>
+            <label class="toggle">
+              <input id="artifactGuard" type="checkbox" checked>
+              <span class="toggle-track"></span>
+              <span class="toggle-text">局部纠错</span>
+            </label>
+          </div>
           <p class="style-note">建议先用 10–20 秒清唱试听。预设是试听起点，不是针对若叶睦实测的最优值；原版 RVC 人声与调节后人声可分别试听/下载。</p>
         </section>
         <p class="button-footnote">点击生成即确认你拥有歌曲和音色资源的必要使用权限。</p>

@@ -165,12 +165,11 @@ def write_audio(path: Path, sample_rate: int, audio) -> None:
 
 def run_inference(args: argparse.Namespace) -> None:
     import numpy as np
-    import torch
+    prepare_runtime_assets()
     from infer.audio import load_audio
     from infer.hubert import load_hubert_model
     from infer.vc.pipeline import Pipeline
 
-    prepare_runtime_assets()
     if not args.model.is_file():
         raise FileNotFoundError(f"RVC model not found: {args.model}")
     if not args.input.is_file():
@@ -203,10 +202,9 @@ def run_inference(args: argparse.Namespace) -> None:
         audio = audio / audio_max
 
     hubert = load_hubert_model(config.device, config.is_half)
-    pipeline = Pipeline(target_sr, config)
     timings = [0.0, 0.0, 0.0]
     index_path = str(args.index) if args.index_rate > 0 else ""
-    converted = pipeline.pipeline(
+    inputs = (
         hubert,
         net_g,
         args.speaker_id,
@@ -228,6 +226,15 @@ def run_inference(args: argparse.Namespace) -> None:
         if args.resample_sr >= 16000 and args.resample_sr != target_sr
         else target_sr
     )
+    if getattr(args, "artifact_guard", True) and args.f0_method == "rmvpe":
+        from backend.rvc_guard import GuardedPitch
+
+        class GuardedPipeline(GuardedPitch, Pipeline):
+            pass
+
+        converted = GuardedPipeline(target_sr, config).render(output_sr, *inputs)
+    else:
+        converted = Pipeline(target_sr, config).pipeline(*inputs)
     write_audio(args.output, output_sr, converted)
     print(
         "RVC inference complete: "
@@ -246,6 +253,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--speaker-id", type=int, default=0)
     parser.add_argument("--pitch", type=int, default=0)
     parser.add_argument("--f0-method", choices=("rmvpe", "pm", "fcpe"), default="rmvpe")
+    parser.add_argument(
+        "--artifact-guard", action=argparse.BooleanOptionalAction, default=True,
+        help="Local high-note and unvoiced repair (RMVPE only); disable for baseline.",
+    )
     parser.add_argument("--index-rate", type=float, default=0.55)
     parser.add_argument("--protect", type=float, default=0.40)
     parser.add_argument("--rms-mix-rate", type=float, default=0.25)

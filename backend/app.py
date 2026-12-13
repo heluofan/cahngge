@@ -593,6 +593,7 @@ async def create_conversion(
     protect: float = Form(0.40),
     rms_mix_rate: float = Form(0.25),
     f0_method: str = Form("rmvpe"),
+    artifact_guard: bool = Form(True),
     diffusion_steps: int = Form(40),
     output_format: str = Form("mp3"),
     output_dir: str = Form("outputs"),
@@ -659,6 +660,7 @@ async def create_conversion(
             detail=f"歌曲时长必须大于 0 且不超过 {MAX_AUDIO_MINUTES} 分钟。",
         )
 
+    artifact_guard = artifact_guard and engine == "rvc" and style.f0_method == "rmvpe"
     display_name = safe_stem(file.filename or "audio")
     with JOBS_LOCK:
         JOBS[job_id] = {
@@ -672,6 +674,7 @@ async def create_conversion(
             "output_mode": "vocal_only" if output_vocal_only else "vocal_plus_instrumental",
             "duration_seconds": round(duration, 2),
             "voice_style": style.as_dict(),
+            "artifact_guard": artifact_guard,
             "pitch_shift": pitch_shift,
             "created_at": now_iso(),
             "updated_at": now_iso(),
@@ -692,6 +695,7 @@ async def create_conversion(
         diffusion_steps,
         output_format,
         display_name,
+        artifact_guard,
     )
     return {"ok": True, "job_id": job_id, "status": "queued"}
 
@@ -709,6 +713,7 @@ def process_job(
     diffusion_steps: int,
     output_format: str,
     display_name: str,
+    artifact_guard: bool = True,
 ) -> None:
     job_dir = JOBS_DIR / job_id
     artifact_paths: dict[str, str] = {}
@@ -902,6 +907,7 @@ def process_job(
                         "--index-rate", str(style.index_rate),
                         "--rms-mix-rate", str(style.rms_mix_rate),
                         "--protect", str(style.protect),
+                        "--artifact-guard" if artifact_guard else "--no-artifact-guard",
                     ],
                     cwd=RVC_DIR,
                     stage="converting",

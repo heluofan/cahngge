@@ -930,6 +930,7 @@ $("convertBtn").addEventListener("click", async () => {
     const fields = ["formant_scale", "brightness_db", "warmth_db", "index_rate", "protect", "rms_mix_rate"];
     styleControls.forEach(([id], i) => body.append(fields[i], $(id).value));
     body.append("f0_method", $("f0Method").value);
+    body.append("artifact_guard", $("artifactGuard").checked ? "true" : "false");
   }
   body.append("diffusion_steps", $("stepsRange").value);
   body.append("output_format", document.querySelector('input[name="format"]:checked').value);

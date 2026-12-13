@@ -217,7 +217,17 @@ ssh -p 11079 heluofan@112.27.96.69
 
 ## RVC 音色调节（可爱 / 幼态）
 
-默认“原版”完全保留已有 RVC 参数和音频链路。轻微可爱预设使用共振峰 1.06、清亮度 +1 dB、温暖度 -0.5 dB；软萌预设使用 1.09、+0.5、-1；明显幼态预设使用 1.12、+0.5、-1.5。预设不重置音高。它们是试听起点，不是模型实测最优值。
+### 局部纠错（仅 RVC + RMVPE，默认开启）
+
+- **高音突然破裂**：在转调前检查原始音高轨。仅在相邻高音稳定、短暂切到低声部（最长 750 ms）、分离后输入仍有独立高音谐波支持时跟回主线。疑似低八度则要求两侧稳定、低音奇次谐波弱且不超过 80 ms。不会自动整曲升降调或量化到音阶。
+- **清辅音或换气带电音**：固定版本[提取与检索链路](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/4338f12c3c28c80b3ac015e2d0df66c41592746d/infer/vc/pipeline.py)会先给无声帧插值，导致 `protect` 失去清音标记，[NSF 激励](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/blob/4338f12c3c28c80b3ac015e2d0df66c41592746d/infer/module/models.py)也会收到非零音高。只在连续至少 30 ms、原检测为清音、有能量且缺乏周期的片段恢复零音高，让现有保护参数生效。短缺帧、周期性元音和静音不据此处理。
+- 没命中只跑原链路；命中时复用音高检测和同一套模型、特征、检索参数及随机状态，多跑一次合成。只在候选区及两侧各 10 ms 淡化区替换，接缝按相关性做最多 2.5 ms 的整采样点对齐。**同次推理**的 RVC 转换人声 WAV 在这些范围外保留原始 PCM。最终混音、响度补偿和 MP3 编码不在此保证内，分开跑两次也会有模型随机差异。
+- 本机网页和服务器更新同版，重启翻唱 API、刷新网页即可，不需要换模型或安装新依赖。保持原版音色，试听任务中的「分离后原始人声」和「RVC 转换后人声」，按日志中的候选秒数对照；需要原链路时关闭「局部纠错」（API：`artifact_guard=false`，命令行：`--no-artifact-guard`）。PM、FCPE、Seed-VC 不受影响。
+- 候选是启发式判断，强和声、唱腔变化可能误判。源文件已削波、分离损伤、角色模型超出训练音域及其他来源的金属感并不能靠此保证消除。
+
+### 音色预设
+
+默认“原版”保留已有 RVC 音色参数；局部纠错独立开关，不随音色预设切换。轻微可爱预设使用共振峰 1.06、清亮度 +1 dB、温暖度 -0.5 dB；软萌预设使用 1.09、+0.5、-1；明显幼态预设使用 1.12、+0.5、-1.5。预设不重置音高。它们是试听起点，不是模型实测最优值。
 
 共振峰使用现有 RVC 环境中的 Praat/Parselmouth Change gender，固定 pitch median=0、pitch range=1、duration=1，参考 [Praat 官方说明](https://praat.org/manual/Sound__Change_gender___.html)。EQ 使用现有 FFmpeg 的 treble/bass 滤波器。后处理可关闭，原版 RVC WAV 与调节后 WAV 分别保留。RVC Index、Protect、RMS 和 F0 也可独立调整。先用短清唱做试听。若缺少依赖，在服务器项目目录执行 `.venv-rvc/bin/python -m pip install 'praat-parselmouth>=0.4.5,<1' soundfile`；正常执行过 install_rvc.sh 的环境已经包含这些依赖。
 
