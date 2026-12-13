@@ -176,6 +176,32 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("256x144", probe.stderr.decode("utf-8", "replace"))
             self.assertIn("DAR 16:9", probe.stderr.decode("utf-8", "replace"))
 
+    def test_custom_loop_range_modes(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            source=root/"source.mp4"
+            output=root/"loop.mp4"
+            raw=root/"frames.raw"
+            v.run_ffmpeg(["-f","lavfi","-i","testsrc2=size=160x90:rate=30",
+                          "-t","4","-c:v","libx264",str(source)])
+            for start,end,mode,count in ((.5,2.5,"repeat",60),(.5,2.5,"pingpong",118),
+                                         (0,4,"repeat",120),(3,4,"pingpong",58)):
+                duration=v.make_loop(source,output,start,full_bleed=False,end=end,mode=mode)
+                self.assertAlmostEqual(duration,count/30)
+                v.run_ffmpeg(["-i",str(output),"-pix_fmt","gray","-f","rawvideo",str(raw)])
+                self.assertEqual(raw.stat().st_size,count*160*90)
+            for start,end in ((2,1),(0,4.1),(3.99,4),(-.1,2)):
+                with self.assertRaises(HTTPException):
+                    v.loop_frames(start,end)
+            with patch.object(v,"STORE",root), patch.object(v,"upstream",new=AsyncMock()) as upstream:
+                result=v.preview_loop("source",.5,2.5,"repeat",False)
+                self.assertEqual(result["loop_duration"],2)
+                self.assertTrue((root/"source.loop-preview.mp4").is_file())
+                self.assertFalse((root/"source.mv.mp4").exists())
+                upstream.assert_not_awaited()
+
     def test_full_bleed_crop_and_other_ratio(self):
         import tempfile
         from pathlib import Path

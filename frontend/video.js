@@ -2,7 +2,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 let task = "", ready = false, generation = 0, busy = false;
-let songFromCover = null, sourceReady = false, rendering = false;
+let songFromCover = null, sourceReady = false, rendering = false, canRenderSource = false;
 const base = "/local/video";
 async function parseResponse(response, stage) {
   const raw=await response.text();
@@ -85,7 +85,7 @@ async function ensureSaved(){
   return saveConfig();
 }
 function resetPreview() {
-  ready = false; sourceReady = false; $("render").disabled = true;
+  ready = false; sourceReady = false; canRenderSource=false; $("render").disabled = true; $("previewLoop").disabled=true;
   for (const id of ["loopPreview","mvPreview"]) { const el = $(id); el.pause(); el.removeAttribute("src"); el.load(); el.hidden=true; }
   $("preview").pause();
   $("preview").removeAttribute("src");
@@ -101,6 +101,11 @@ function setBusy(value) {
   $("resume").disabled = value;
 }
 // The prompt textarea is the only text source for paid H3 generation.
+$("melancholyPreset").onclick=()=>{
+  $("prompt").value="Use the provided image as the exact first frame and the absolute visual reference throughout the entire 4-second video.\n\nSTRICT MELANCHOLIC EXPRESSION — HIGHEST PRIORITY:\nThe character MUST look quietly sad, melancholic, emotionally withdrawn and deeply wistful at all times. Her expression is subdued, solemn and slightly sorrowful, NEVER happy, cheerful, cute-smiling or excited. Preserve her identity, original eye shape, eyebrows and gaze; convey melancholy through a restrained, unsmiling expression, not exaggerated facial acting. No smile, no raised mouth corners, no laughing, no closed-eye smile, no blush, no tears, no crying and no emotional transitions. The mouth may open and close only very slightly as if singing softly and sadly. No wide mouth opening. Return to the original mouth shape at the end.\n\nMINIMUM MOTION:\nOnly subtle singing mouth movement and ONE extremely slow, almost imperceptible, symmetrical side-to-side body sway over the entire 4 seconds are allowed. Maximum sway is approximately 0.25 degrees to either side. Keep both feet, body anchor and screen position fixed. No stepping, bouncing, nodding, independent head movement, arm movement, blinking, hair movement or clothing flutter. No extra sways, no acceleration, no exaggerated gestures. When uncertain, choose less motion, almost a static illustration.\n\nABSOLUTE VISUAL LOCK:\nDo not change the character's size, position, proportions, identity, hairstyle, outfit, accessories, outlines, colors or art style. The entire background must remain frozen exactly as in the input image: sky, moon, buildings, ground, shadows, lighting, colors, sharpness and every object. No camera movement, zoom, pan, tilt, rotation, crop, reframing, focus change, particles, effects, borders, black bars or new objects.\n\nSEAMLESS LOOP:\nComplete exactly one tiny body-sway cycle in 4 seconds. The first and final frames must visually match the input image, including pose, mouth shape, facial expression, composition and background. No abrupt movement or jump at the loop boundary. If the source expression is neutral, maintain a restrained, sorrowful, unsmiling look with the smallest possible facial change; prioritize matching the original first and last frames.\n\nDo not exercise creative freedom. The ONLY permitted motion is tiny singing mouth movement and one barely perceptible regular body sway. Absolutely no happy expression at any point. Everything else must remain unchanged.";
+  $("h3Audit").hidden=true;
+  status("已应用严格忧郁预设，可直接编辑；生成只发送当前输入框原文。");
+};
 $("ratio").addEventListener("change",()=>{$("fullBleed").checked=$("ratio").value==="16:9";refreshLayouts();});
 for (const id of ["character","background"]) {
   let url;
@@ -296,7 +301,9 @@ async function poll(id, run, connection) {
       const url = base + "/tasks/" + encodeURIComponent(id) + "/video";
       $("preview").src = url; $("preview").hidden = false;
       sourceReady = true;
-      $("render").disabled = result.publish_state !== "new";
+      $("previewLoop").disabled=false;
+      canRenderSource=result.publish_state === "new";
+      $("render").disabled = !canRenderSource;
       if (result.mv_ready) showMV(id, result.publish_state === "new");
       if (result.publish_state !== "new") publishStatus(result.publish_state === "submitted" ? "此视频已经提交抖音" : "上次发布结果不明，请在抖音核查");
       return;
@@ -336,6 +343,69 @@ $("resume").onclick = async () => {
   catch(e) { status(e.message); }
   finally { setBusy(false); }
 };
+function selectedVideoRange(){
+  const start=Number($("start").value), end=Number($("videoEnd").value);
+  const duration=$("preview").duration;
+  const max=Number.isFinite(duration)&&duration>0?Math.min(4,duration):4;
+  const first=Math.floor(start*30+.5),last=Math.floor(end*30+.5);
+  if($("start").value===""||$("videoEnd").value===""||
+     !Number.isFinite(start)||!Number.isFinite(end)||start<0||end>max+.0001||
+     end<=start||last-first<3||last>120)
+    throw new Error("请选择有效视频起止时间，至少约0.1秒且不能超过素材时长");
+  return {start,end,mode:$("loopMode").value};
+}
+function updateLoopInfo(){
+  try{
+    const {start,end,mode}=selectedVideoRange();
+    const n=Math.floor(end*30+.5)-Math.floor(start*30+.5);
+    $("loopInfo").textContent="截取 "+start.toFixed(2)+"–"+end.toFixed(2)+" 秒 · 循环时长约 "+((mode==="pingpong"?2*n-2:n)/30).toFixed(2)+" 秒";
+  }catch(e){$("loopInfo").textContent=e.message;}
+}
+$("preview").onloadedmetadata=()=>{
+  const max=Math.min(4,$("preview").duration);
+  if(Number.isFinite(max)&&max>0){
+    $("start").max=String(max);$("videoEnd").max=String(max);
+    $("start").value="0";$("videoEnd").value=String(Math.floor(max*100)/100);
+    updateLoopInfo();
+  }
+};
+for(const id of ["start","videoEnd","loopMode"]) $(id).addEventListener("input",updateLoopInfo);
+for(const [button,field] of [["markVideoStart","start"],["markVideoEnd","videoEnd"]]){
+  $(button).onclick=()=>{
+    const player=$("preview");
+    if(!sourceReady||!Number.isFinite(player.duration))return;
+    const time=Math.min(4,player.duration,player.currentTime);
+    $(field).value=(Math.floor(time*100)/100).toFixed(2);updateLoopInfo();
+  };
+}
+function loopForm(range){
+  const body=new FormData();
+  body.append("start",String(range.start));body.append("video_end",String(range.end));
+  body.append("loop_mode",range.mode);body.append("full_bleed",String($("fullBleed").checked));
+  return body;
+}
+$("previewLoop").onclick=async()=>{
+  if(!sourceReady||!task||rendering||busy)return;
+  let range;
+  try{range=selectedVideoRange();}catch(e){return $("renderStatus").textContent=e.message;}
+  rendering=true;$("previewLoop").disabled=true;
+  $("render").disabled=true;$("generate").disabled=true;$("resume").disabled=true;
+  const id=task,wasPublishDisabled=$("publish").disabled;
+  $("publish").disabled=true;
+  try{
+    $("renderStatus").textContent="本地制作循环预览，不调用 H3…";
+    const res=await fetch(base+"/tasks/"+encodeURIComponent(id)+"/preview-loop",{method:"POST",body:loopForm(range)});
+    const result=await parseResponse(res,"循环预览");
+    $("loopPreview").src=base+"/tasks/"+encodeURIComponent(id)+"/loop-preview?v="+Date.now();
+    $("loopPreview").hidden=false;
+    $("loopPreview").play().catch(()=>{});
+    $("renderStatus").textContent="循环预览完成："+result.loop_duration.toFixed(2)+" 秒。尚未更改已合成的 MV。";
+  }catch(e){$("renderStatus").textContent=e.message;}
+  finally{
+    rendering=false;$("previewLoop").disabled=false;$("render").disabled=!sourceReady||!canRenderSource;
+    $("generate").disabled=false;$("resume").disabled=false;$("publish").disabled=wasPublishDisabled;
+  }
+};
 function showMV(id, canPublish) {
   const path=base+"/tasks/"+encodeURIComponent(id);
   const stamp="?v="+Date.now();
@@ -345,24 +415,24 @@ function showMV(id, canPublish) {
   ready=true; $("publish").disabled=!canPublish;
 }
 $("render").onclick = async () => {
-  if (!sourceReady || !task || rendering) return;
+  if (!sourceReady || !canRenderSource || !task || rendering || busy) return;
   const song=$("song").files[0] || songFromCover;
   if (!song) return $("renderStatus").textContent="请选择完整翻唱音频";
-  const start=Number($("start").value);
-  if (!Number.isFinite(start)||start<0||start>2.5) return $("renderStatus").textContent="截取起点须为0–2.5秒";
+  let range;
+  try{range=selectedVideoRange();}catch(e){return $("renderStatus").textContent=e.message;}
   const audioStart=Number($("audioStart").value||0),audioEnd=$("audioEnd").value.trim();
   const total=$("mvAudioPreview").duration;
   if (!Number.isFinite(audioStart)||audioStart<0||(audioEnd!==""&&(!Number.isFinite(Number(audioEnd))||Number(audioEnd)<=audioStart))||(Number.isFinite(total)&&(audioStart>=total||(audioEnd!==""&&Number(audioEnd)>total+0.1)))) return $("renderStatus").textContent="请输入有效的音频起止时间";
-  rendering=true; $("render").disabled=true; $("generate").disabled=true; $("resume").disabled=true; $("publish").disabled=true;
-  const body=new FormData();body.append("audio",song,song.name||"cover.audio");body.append("start",String(start));body.append("full_bleed",String($("fullBleed").checked));body.append("audio_start",String(audioStart));if(audioEnd!=="")body.append("audio_end",audioEnd);
+  rendering=true; $("render").disabled=true; $("previewLoop").disabled=true; $("generate").disabled=true; $("resume").disabled=true; $("publish").disabled=true;
+  const body=loopForm(range);body.append("audio",song,song.name||"cover.audio");body.append("audio_start",String(audioStart));if(audioEnd!=="")body.append("audio_end",audioEnd);
   try {
     $("renderStatus").textContent="本机正在循环拼接并合成歌曲…";
     const res=await fetch(base+"/tasks/"+encodeURIComponent(task)+"/render",{method:"POST",body});
     const data=await parseResponse(res,"MV 合成");
     showMV(task,true);
-    $("renderStatus").textContent="已合成：2秒循环 × 所选音频，"+data.audio_start.toFixed(2)+"–"+data.audio_end.toFixed(2)+" 秒，成品约 "+data.duration.toFixed(2)+" 秒。";
-  } catch(e) { $("renderStatus").textContent=e.message+"；可调整起点并重试，不会再次调用 H3。"; }
-  finally { rendering=false; $("render").disabled=false; $("generate").disabled=false; $("resume").disabled=false; }
+    $("renderStatus").textContent="已合成："+data.loop_duration.toFixed(2)+"秒循环 × 所选音频，"+data.audio_start.toFixed(2)+"–"+data.audio_end.toFixed(2)+" 秒，成品约 "+data.duration.toFixed(2)+" 秒。";
+  } catch(e) { $("renderStatus").textContent=e.message+"；可调整视频起止时间并重试，不会再次调用 H3。"; }
+  finally { rendering=false; $("render").disabled=!canRenderSource; $("previewLoop").disabled=!sourceReady; $("generate").disabled=false; $("resume").disabled=false; }
 };
 $("publish").onclick = async () => {
   if (!ready || !task) return;
