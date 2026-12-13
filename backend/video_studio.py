@@ -271,6 +271,16 @@ def public_settings() -> dict:
 
 @router.get("/config")
 def config():
+    # 缺少 keyring 时 public_settings() 会抛裸 ModuleNotFoundError，
+    # 前端只能显示含糊的"配置尚未加载成功"。这里提前给出可操作的提示。
+    try:
+        import keyring  # noqa: F401
+    except ImportError as exc:
+        raise HTTPException(
+            503,
+            "本机缺少 keyring 依赖，无法加载已保存的模型配置。"
+            "请在项目目录运行 .venv-local/Scripts/pip.exe install -r requirements-local.txt 后刷新页面。",
+        ) from exc
     return JSONResponse(public_settings(), headers={"Cache-Control": "no-store"})
 
 
