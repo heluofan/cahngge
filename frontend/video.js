@@ -209,13 +209,28 @@ async function refreshLayouts(){
   }catch(e){if(run===layoutRun)$("layoutStatus").textContent=e.message||"构图生成失败";}
   finally{if(run===layoutRun)layoutBusy=false;}
 }
+let audioPreviewUrl="";
+function previewSong(){
+  const song=$("song").files[0]||songFromCover, player=$("mvAudioPreview");
+  if(audioPreviewUrl)URL.revokeObjectURL(audioPreviewUrl);
+  audioPreviewUrl="";
+  $("audioStart").value="0";$("audioEnd").value="";
+  $("audioStart").removeAttribute("max");$("audioEnd").removeAttribute("max");
+  player.hidden=!song;
+  if(song){audioPreviewUrl=URL.createObjectURL(song);player.src=audioPreviewUrl;}
+  else{player.removeAttribute("src");player.load();}
+}
+$("mvAudioPreview").onloadedmetadata=()=>{
+  const d=$("mvAudioPreview").duration;
+  if(Number.isFinite(d)&&d>0){$("audioStart").max=d;$("audioEnd").max=d;$("audioEnd").placeholder=d.toFixed(2)+" 秒（歌曲末尾）";}
+};
 window.addEventListener("cahngge:cover-ready", event => {
   if (!(event.detail instanceof Blob)) return;
   songFromCover = event.detail;
   $("song").value = "";
-  $("songInfo").textContent = "已自动带入主页面刚生成的翻唱音频。";
+  $("songInfo").textContent = "已自动带入主页面刚生成的翻唱音频。";previewSong();
 });
-$("song").onchange=()=>{songFromCover=null;$("songInfo").textContent=$("song").files[0]?.name || "请选择歌曲";};
+$("song").onchange=()=>{songFromCover=null;$("songInfo").textContent=$("song").files[0]?.name || "请选择歌曲";previewSong();};
 async function optimize() {
   const prompt = $("prompt").value;
   if (!prompt.trim()) throw new Error("请先填写原始描述");
@@ -305,15 +320,18 @@ $("render").onclick = async () => {
   if (!song) return $("renderStatus").textContent="请选择完整翻唱音频";
   const start=Number($("start").value);
   if (!Number.isFinite(start)||start<0||start>2.5) return $("renderStatus").textContent="截取起点须为0–2.5秒";
+  const audioStart=Number($("audioStart").value||0),audioEnd=$("audioEnd").value.trim();
+  const total=$("mvAudioPreview").duration;
+  if (!Number.isFinite(audioStart)||audioStart<0||(audioEnd!==""&&(!Number.isFinite(Number(audioEnd))||Number(audioEnd)<=audioStart))||(Number.isFinite(total)&&(audioStart>=total||(audioEnd!==""&&Number(audioEnd)>total+0.1)))) return $("renderStatus").textContent="请输入有效的音频起止时间";
   rendering=true; $("render").disabled=true; $("generate").disabled=true; $("resume").disabled=true; $("publish").disabled=true;
-  const body=new FormData();body.append("audio",song,song.name||"cover.audio");body.append("start",String(start));body.append("full_bleed",String($("fullBleed").checked));
+  const body=new FormData();body.append("audio",song,song.name||"cover.audio");body.append("start",String(start));body.append("full_bleed",String($("fullBleed").checked));body.append("audio_start",String(audioStart));if(audioEnd!=="")body.append("audio_end",audioEnd);
   try {
     $("renderStatus").textContent="本机正在循环拼接并合成歌曲…";
     const res=await fetch(base+"/tasks/"+encodeURIComponent(task)+"/render",{method:"POST",body});
     const data=await res.json();
     if (!res.ok) throw new Error(typeof data.detail==="string"?data.detail:JSON.stringify(data.detail));
     showMV(task,true);
-    $("renderStatus").textContent="已合成：2秒循环 × 完整歌曲，音频约 "+data.duration+" 秒。";
+    $("renderStatus").textContent="已合成：2秒循环 × 所选音频，"+data.audio_start.toFixed(2)+"–"+data.audio_end.toFixed(2)+" 秒，成品约 "+data.duration.toFixed(2)+" 秒。";
   } catch(e) { $("renderStatus").textContent=e.message+"；可调整起点并重试，不会再次调用 H3。"; }
   finally { rendering=false; $("render").disabled=false; $("generate").disabled=false; $("resume").disabled=false; }
 };

@@ -513,7 +513,9 @@ def mv_path(task_id: str) -> Path:
 @router.post("/tasks/{task_id}/render")
 def render_mv(task_id: str, audio: UploadFile = File(...),
               start: float = Form(0, ge=0, le=2.5),
-              full_bleed: bool = Form(True)):
+              full_bleed: bool = Form(True),
+              audio_start: float = Form(0, ge=0, le=900),
+              audio_end: float | None = Form(None, gt=0, le=900)):
     source = task_path(task_id)
     final = mv_path(task_id)
     if not source.is_file():
@@ -545,15 +547,22 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
             seconds = (root / "duration.pcm").stat().st_size / 2000
             if seconds <= 0 or seconds > 900:
                 raise HTTPException(400, "歌曲时长必须在0–15分钟之间")
-            run_ffmpeg(["-stream_loop", "-1", "-i", str(loop), "-i", str(input_audio),
+            end = seconds if audio_end is None else min(audio_end, seconds)
+            if audio_end is not None and audio_end > seconds + 0.1:
+                raise HTTPException(400, "音频结束时间超过实际时长")
+            if audio_start >= end:
+                raise HTTPException(400, "音频结束时间必须大于开始时间")
+            clip_duration = end - audio_start
+            run_ffmpeg(["-stream_loop", "-1", "-i", str(loop), "-ss", str(audio_start), "-i", str(input_audio),
                         "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                        "-c:a", "aac", "-b:a", "192k", "-t", str(seconds),
+                        "-c:a", "aac", "-b:a", "192k", "-t", str(clip_duration),
                         "-fs", str(MAX_MV), "-movflags", "+faststart", str(output)])
             if not output.is_file() or output.stat().st_size >= MAX_MV - 1024 * 1024:
                 raise HTTPException(413, "成品太大，请降低分辨率")
             os.replace(loop, source.with_suffix(".loop.mp4"))
             os.replace(output, final)
-        return {"ready": True, "duration": seconds, "loop_duration": 2}
+        return {"ready": True, "duration": clip_duration, "source_duration": seconds,
+                "audio_start": audio_start, "audio_end": end, "loop_duration": 2}
     finally:
         audio.file.close()
         RENDER_LOCK.release()
