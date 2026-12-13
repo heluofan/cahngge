@@ -110,7 +110,7 @@ $("melancholyPreset").onclick=()=>{
 // 提示词里的"N-second video"跟着时长输入同步，避免说 8 秒却写 4-second。
 function syncPromptDuration(){
   const raw=Number($("duration").value);
-  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):4;
+  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):8;
   if($("duration").value!==String(seconds))$("duration").value=String(seconds);
   const box=$("prompt");
   box.value=box.value.replace(/\b\d+-second video\b/g, seconds+"-second video");
@@ -273,7 +273,7 @@ function currentGeneration() {
     throw new Error("请先选择一张构图预设，确认完整首帧已显示");
   const prompt=$("prompt").value;
   if (!prompt.trim()) throw new Error("请填写视频描述");
-  return {prompt,duration:Number($("duration").value)||4,ratio:$("ratio").value,resolution:$("resolution").value,
+  return {prompt,duration:Number($("duration").value)||8,ratio:$("ratio").value,resolution:$("resolution").value,
           layout_mode:"first_frame",images:[selectedFrame]};
 }
 function showH3Request(payload, snapshot, label) {
@@ -380,7 +380,7 @@ $("generate").onclick = async () => {
   let snapshot;
   try {snapshot=currentGeneration();} catch(e){return status(e.message);}
   const rawCount=Number($("batchCount").value);
-  const count=Math.max(1,Math.min(5,Number.isFinite(rawCount)?Math.round(rawCount):3));
+  const count=Math.max(1,Math.min(5,Number.isFinite(rawCount)?Math.round(rawCount):1));
   $("batchCount").value=String(count);
   setBusy(true); resetPreview(); task=""; $("h3Audit").hidden=true;
   $("candidates").hidden=true; $("candidateGrid").replaceChildren();
@@ -418,8 +418,16 @@ $("generate").onclick = async () => {
     if(run!==generation) return;
     if(!settled.length) throw new Error("所有任务都未成功生成");
     renderCandidates(settled);
-    $("candidateStatus").textContent="共 "+settled.length+" 个可用候选，点击「选用这个」挑最好的一个。";
-    status("生成完成："+settled.length+" 个候选待挑选。");
+    if(settled.length===1){
+      // 只生成一个时直接采用，不必再点一次。
+      const only=settled[0].id;
+      const card=$("candidateGrid").querySelector(".candidate-card");
+      $("candidateStatus").textContent="已生成 1 个视频，可直接在下方选择循环区间。";
+      chooseCandidate(only,card);
+    }else{
+      $("candidateStatus").textContent="共 "+settled.length+" 个可用候选，点击「选用这个」挑最好的一个。";
+      status("生成完成："+settled.length+" 个候选待挑选。");
+    }
   } catch(e) { status(e.message); }
   finally { setBusy(false); }
 };
