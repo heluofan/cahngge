@@ -48,7 +48,8 @@ class Generation(Prompt):
     duration: StrictInt = Field(default=4, ge=4, le=4)
     ratio: Literal["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
     resolution: Literal["768P", "2K"] = "768P"
-    images: list[str] = Field(min_length=2, max_length=2)
+    images: list[str] = Field(min_length=1, max_length=2)
+    layout_mode: Literal["references", "first_frame"] = "references"
 
 
 class ModelSettings(BaseModel):
@@ -207,6 +208,16 @@ def h3_payload(req: Generation) -> dict:
         raise HTTPException(400, "请填写视频描述")
     # Reference order is explicit; the user prompt alone specifies layout/actions.
     prompt = "参考图1是动漫人物，参考图2是背景。画面必须完整铺满指定画幅，四边均为实际画面，不得出现上下或左右黑边、边框、留白、画中画或模拟播放器界面。严格按照以下提示词生成：\n" + req.prompt
+    if req.layout_mode == "first_frame":
+        if len(req.images) != 1:
+            raise HTTPException(400, "首帧模式只接收一张已合成的构图图")
+        prompt = (
+            "输入图是已经确认的最终构图首帧。保持人物位置、大小、服装、背景和镜头不变；"
+            "不得放大、移动人物、改变构图、推拉镜头或添加黑边。仅执行以下动作描述：\n"
+            + req.prompt
+        )
+    elif len(req.images) != 2:
+        raise HTTPException(400, "普通参考图模式需要人物图和背景图")
     content = [{"type": "text", "text": prompt}]
     for uri in req.images:
         match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
@@ -220,11 +231,12 @@ def h3_payload(req: Generation) -> dict:
             raise HTTPException(400, "参考图编码错误")
         if not raw or len(raw) > 30 * 1024 * 1024:
             raise HTTPException(400, "参考图大小无效")
-        content.append({"type": "image_url", "image_url": {"url": uri}, "role": "reference_image"})
+        content.append({"type": "image_url", "image_url": {"url": uri},
+                        "role": "first_frame" if req.layout_mode == "first_frame" else "reference_image"})
     # H3 只出画面，不生成音频；generate_audio 不是官方字段，部分网关会因
     # 未列入白名单而返回 "Unlisted generation fields"，因此不要发给上游。
     payload = {"model": MODEL, "content": content, "duration": req.duration,
-               "ratio": req.ratio, "resolution": req.resolution}
+               "ratio": "adaptive" if req.layout_mode == "first_frame" else req.ratio, "resolution": req.resolution}
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 63 * 1024 * 1024:
         raise HTTPException(400, "参考图编码后请求过大，请缩小图片")
     return payload

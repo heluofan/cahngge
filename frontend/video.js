@@ -96,7 +96,7 @@ function setBusy(value) {
 }
 $("useOptimize").onchange = () => { $("optPanel").hidden = !$("useOptimize").checked; };
 $("prompt").oninput = () => { $("optimized").value = ""; };
-$("ratio").addEventListener("change",()=>{$("fullBleed").checked=$("ratio").value==="16:9";});
+$("ratio").addEventListener("change",()=>{$("fullBleed").checked=$("ratio").value==="16:9";refreshLayouts();});
 for (const id of ["character","background"]) {
   let url;
   $(id).onchange = () => {
@@ -104,7 +104,110 @@ for (const id of ["character","background"]) {
     const file = $(id).files[0], img = $(id+"Preview");
     img.hidden = !file;
     if (file) { url = URL.createObjectURL(file); img.src = url; }
+    refreshLayouts();
   };
+}
+// Compose actual user images locally; the chosen preview is the exact H3 first frame.
+const presets=[
+  {id:"left-small",label:"左下 · 小",x:.18,h:.28},
+  {id:"left-mid",label:"左下 · 中",x:.18,h:.43},
+  {id:"midleft-small",label:"中左下 · 小",x:.34,h:.28},
+  {id:"midleft-mid",label:"中左下 · 中",x:.34,h:.43},
+  {id:"center-small",label:"正中下 · 小",x:.50,h:.28},
+  {id:"center-mid",label:"正中下 · 中",x:.50,h:.43},
+  {id:"midright-small",label:"中右下 · 小",x:.66,h:.28},
+  {id:"midright-mid",label:"中右下 · 中",x:.66,h:.43},
+  {id:"right-small",label:"右下 · 小",x:.82,h:.28},
+  {id:"right-mid",label:"右下 · 中",x:.82,h:.43},
+];
+let layoutRun=0, selectedPreset="midleft-small", selectedFrame="", layoutBusy=false;
+function canvasOf(w,h) { const c=document.createElement("canvas");c.width=w;c.height=h;return c; }
+function frameSize() {
+  const [a,b]=$("ratio").value.split(":").map(Number);
+  const unit=Math.max(2,Math.floor(1280/Math.max(a,b)/2)*2);
+  return [a*unit,b*unit];
+}
+async function decodeFile(file) {
+  if (!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>30*1024*1024)
+    throw new Error("参考图片格式或大小超限");
+  const url=URL.createObjectURL(file), img=new Image();
+  try {
+    img.src=url;await img.decode();
+    if (!img.naturalWidth||!img.naturalHeight) throw new Error("图片无法读取");
+    const scale=Math.min(1,2048/Math.max(img.naturalWidth,img.naturalHeight));
+    const c=canvasOf(Math.max(1,Math.round(img.naturalWidth*scale)),Math.max(1,Math.round(img.naturalHeight*scale)));
+    c.getContext("2d").drawImage(img,0,0,c.width,c.height);return c;
+  } finally {URL.revokeObjectURL(url);}
+}
+function prepareCharacter(c) {
+  const ctx=c.getContext("2d",{willReadFrequently:true}),w=c.width,h=c.height;
+  const data=ctx.getImageData(0,0,w,h),p=data.data;
+  let transparent=false;
+  for(let i=3;i<p.length;i+=4) if(p[i]<16){transparent=true;break;}
+  let removed=false;
+  if(!transparent){
+    // Conservative edge-connected removal for a uniform solid backdrop.
+    // Never erase interior pixels solely because their color matches.
+    const corners=[0,(w-1)*4,(h-1)*w*4,(w*h-1)*4];
+    const base=[p[0],p[1],p[2]];
+    const near=(i,t)=>Math.max(Math.abs(p[i]-base[0]),Math.abs(p[i+1]-base[1]),Math.abs(p[i+2]-base[2]))<=t;
+    if(corners.every(i=>near(i,12))){
+      const seen=new Uint8Array(w*h),q=new Int32Array(w*h);let head=0,tail=0;
+      const add=(n)=>{if(!seen[n]){seen[n]=1;if(near(n*4,22)){q[tail++]=n;}}};
+      for(let x=0;x<w;x++){add(x);add((h-1)*w+x);}
+      for(let y=0;y<h;y++){add(y*w);add(y*w+w-1);}
+      while(head<tail){const n=q[head++],x=n%w,y=Math.floor(n/w);p[n*4+3]=0;if(x>0)add(n-1);if(x<w-1)add(n+1);if(y>0)add(n-w);if(y<h-1)add(n+w);}
+      removed=tail>0&&tail<w*h*.95;
+      if(removed)ctx.putImageData(data,0,0);
+    }
+  }
+  const final=ctx.getImageData(0,0,w,h).data;
+  let x0=w,y0=h,x1=-1,y1=-1;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)if(final[(y*w+x)*4+3]>16){
+    x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);
+  }
+  if(x1<x0)throw new Error("人物图没有可见内容，请换一张透明 PNG");
+  const cropped=canvasOf(x1-x0+1,y1-y0+1);
+  cropped.getContext("2d").drawImage(c,x0,y0,cropped.width,cropped.height,0,0,cropped.width,cropped.height);
+  return {image:cropped,warning:!transparent&&!removed?"人物图未检测到透明背景，请使用透明 PNG；当前预览可能出现人物图的矩形背景。":removed?"已尝试去除纯色背景，请检查预览边缘。":""};
+}
+function makeFrame(bg,char,preset,w,h){
+  const c=canvasOf(w,h),ctx=c.getContext("2d",{alpha:false});
+  // Fill canvas by center cover, including source transparency.
+  const z=Math.max(w/bg.width,h/bg.height);
+  ctx.fillStyle="#202020";ctx.fillRect(0,0,w,h);
+  ctx.drawImage(bg,(w-bg.width*z)/2,(h-bg.height*z)/2,bg.width*z,bg.height*z);
+  const ch=Math.min(h*preset.h,w*.85*char.height/char.width),cw=ch*char.width/char.height;
+  const x=Math.max(0,Math.min(w-cw,w*preset.x-cw/2)),y=h*.94-ch;
+  ctx.drawImage(char,x,y,cw,ch);
+  return c.toDataURL("image/jpeg",.93);
+}
+async function refreshLayouts(){
+  const run=++layoutRun,grid=$("layoutPresets"),preview=$("selectedLayoutPreview");
+  selectedFrame="";layoutBusy=true;grid.replaceChildren();preview.hidden=true;
+  const c=$("character").files[0],b=$("background").files[0];
+  if(!c||!b){layoutBusy=false;$("layoutStatus").textContent="请先上传人物和背景。";return;}
+  $("layoutStatus").textContent="正在本地生成构图预览…";
+  try{
+    const [bg,source]=await Promise.all([decodeFile(b),decodeFile(c)]);
+    if(run!==layoutRun)return;
+    const {image,warning}=prepareCharacter(source),[w,h]=frameSize();
+    const frames=presets.map(p=>({p,uri:makeFrame(bg,image,p,w,h)}));
+    const select=(entry)=>{
+      selectedPreset=entry.p.id;selectedFrame=entry.uri;
+      preview.src=entry.uri;preview.hidden=false;
+      for(const el of grid.querySelectorAll("button"))el.setAttribute("aria-pressed",String(el.dataset.preset===selectedPreset));
+      $("layoutStatus").textContent="已选择："+entry.p.label+" · "+w+"×"+h+(warning?"；"+warning:"");
+    };
+    for(const entry of frames){
+      const button=document.createElement("button");button.type="button";button.dataset.preset=entry.p.id;button.setAttribute("aria-pressed","false");
+      const img=document.createElement("img");img.src=entry.uri;img.alt=entry.p.label;
+      const name=document.createElement("span");name.textContent=entry.p.label;
+      button.append(img,name);button.onclick=()=>select(entry);grid.append(button);
+    }
+    select(frames.find(f=>f.p.id===selectedPreset)||frames[0]);
+  }catch(e){if(run===layoutRun)$("layoutStatus").textContent=e.message||"构图生成失败";}
+  finally{if(run===layoutRun)layoutBusy=false;}
 }
 window.addEventListener("cahngge:cover-ready", event => {
   if (!(event.detail instanceof Blob)) return;
@@ -161,6 +264,8 @@ $("generate").onclick = async () => {
   const duration = 4;
   if (files.some(f=>!f)) return status("请分别上传动漫人物和背景两张参考图");
   if (files.some(f=>!["image/jpeg","image/png","image/webp"].includes(f.type) || f.size>30*1024*1024) || files.reduce((sum,f)=>sum+f.size,0)>46*1024*1024) return status("图片格式或大小超限");
+  if (layoutBusy || !selectedFrame) return status("请先选择一张构图预设");
+  const frame=selectedFrame, ratio=$("ratio").value;
   const raw = $("prompt").value;
   if (!raw.trim()) return status("请填写视频描述");
   setBusy(true); resetPreview(); const run = ++generation;
@@ -170,7 +275,7 @@ $("generate").onclick = async () => {
     let prompt = raw;
     if ($("useOptimize").checked) prompt = $("optimized").value.trim() || await optimize();
     status("正在提交 MiniMax-H3…");
-    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio:$("ratio").value,resolution:$("resolution").value,images:await Promise.all(files.map(readImage))}});
+    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio,resolution:$("resolution").value,layout_mode:"first_frame",images:[frame]}});
     task = result.task_id; $("taskId").value = task;
     sessionStorage.setItem("cahngge.h3.task",task);
     await poll(task,run,connection);

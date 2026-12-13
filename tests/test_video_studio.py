@@ -18,6 +18,18 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p["content"][1]["role"], "reference_image")
         self.assertEqual(p["ratio"], "16:9")
 
+    def test_first_frame_layout(self):
+        p = v.h3_payload(v.Generation(prompt="轻轻摇晃", images=[IMAGE], layout_mode="first_frame"))
+        self.assertEqual(p["ratio"], "adaptive")
+        self.assertEqual(len(p["content"]), 2)
+        self.assertEqual(p["content"][1]["role"], "first_frame")
+        self.assertIn("保持人物位置、大小", p["content"][0]["text"])
+        self.assertNotIn("generate_audio", p)
+        with self.assertRaises(HTTPException):
+            v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], layout_mode="first_frame"))
+        with self.assertRaises(HTTPException):
+            v.h3_payload(v.Generation(prompt="test", images=[IMAGE]))
+
     def test_explicit_aspect_ratios(self):
         for ratio in ("16:9", "21:9", "4:3", "1:1", "3:4", "9:16"):
             p = v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], ratio=ratio))
