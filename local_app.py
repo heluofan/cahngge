@@ -499,6 +499,9 @@ async def proxy_deployer_api(path: str, request: Request):
     )
 
 
+from backend.video_studio import router as video_studio_router
+
+app.include_router(video_studio_router)
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
 
 

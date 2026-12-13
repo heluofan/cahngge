@@ -244,7 +244,6 @@ function updateConvertButton() {
   if (!serverConnected) missing.push("连接 GPU 服务器");
   if (!sourceFile) missing.push("上传歌曲或视频");
   if (!profileReady) missing.push("等待角色模型就绪");
-  if (!$("rightsConsent").checked) missing.push("勾选下方授权声明");
   const ready = missing.length === 0;
   $("convertBtn").disabled = !ready;
   const hint = $("convertHint");
@@ -252,7 +251,7 @@ function updateConvertButton() {
     hint.textContent = ready ? "" : "还不能开始：请先" + missing.join("、");
     hint.classList.toggle("hidden", ready);
   }
-  $("saveProfileBtn").disabled = !(serverConnected && referenceFile && $("referenceConsent").checked);
+  $("saveProfileBtn").disabled = !(serverConnected && referenceFile);
 }
 async function refreshHealth() {
   if (!serverConnected) {
@@ -717,8 +716,6 @@ $("clearSourceBtn").addEventListener("click", () => {
   $("sourceFile").value = "";
   setSelectedSource(null);
 });
-$("referenceConsent").addEventListener("change", updateConvertButton);
-$("rightsConsent").addEventListener("change", updateConvertButton);
 $("vocalOnly").addEventListener("change", updateSourceModeHint);
 $("outputVocalOnly").addEventListener("change", updateSourceModeHint);
 updateSourceModeHint();
@@ -772,7 +769,7 @@ dropZone.addEventListener("drop", (event) => {
 });
 
 $("saveProfileBtn").addEventListener("click", async () => {
-  if (!referenceFile || !$("referenceConsent").checked || !serverConnected) return;
+  if (!referenceFile || !serverConnected) return;
   const button = $("saveProfileBtn");
   button.disabled = true;
   button.textContent = "正在保存…";
@@ -787,7 +784,6 @@ $("saveProfileBtn").addEventListener("click", async () => {
     setMessage($("profileMessage"), "若叶睦参考音色已保存到 GPU 服务器。之后无需重复上传。", false);
     referenceFile = null;
     $("referenceFile").value = "";
-    $("referenceConsent").checked = false;
     $("referencePreview").classList.add("hidden");
     $("referenceFileName").textContent = "选择参考音频";
     await refreshProfile();
@@ -916,7 +912,7 @@ async function pollJob(jobId) {
   }
 }
 $("convertBtn").addEventListener("click", async () => {
-  if (!serverConnected || !sourceFile || !profileReady || !$("rightsConsent").checked) return;
+  if (!serverConnected || !sourceFile || !profileReady) return;
   const button = $("convertBtn");
   button.disabled = true;
   button.innerHTML = "<span>♫</span> 正在上传歌曲…";

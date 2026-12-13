@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 视频创作 · VoiceLab</title><link rel="stylesheet" href="./video.css"></head>
+<body><main>
+<header><a href="./">← 返回翻唱工作台</a><span>VOICE LAB / VIDEO</span></header>
+<h1>AI 视频创作</h1><p class="muted">MiniMax-H3 · 参考图生成 · 抖音发布 · 本机控制，无需连接 GPU</p>
+<section><h2>01 / 模型设置</h2>
+<div class="grid"><label>视频模型（固定）<input value="MiniMax-H3" readonly></label>
+<label>H3 API Key<input id="h3key" type="password" autocomplete="off" placeholder="填写或使用本机环境变量"></label>
+<label>文本模型（本机配置）<input id="textModel" readonly value="读取中"></label>
+<label>文本 API Key<input id="textKey" type="password" autocomplete="off" placeholder="仅优化时使用"></label></div>
+<p class="muted">密钥不写入浏览器存储，不上传 GitHub。文本模型可通过启动环境变量配置为一个 OpenAI 兼容模型。</p></section>
+<section><h2>02 / 参考图和视频描述</h2>
+<label>参考图片（1–9 张，JPG / PNG / WEBP）<input id="images" type="file" multiple accept="image/jpeg,image/png,image/webp"></label><div id="thumbs" class="thumbs"></div>
+<label>原始描述<textarea id="prompt" rows="5" maxlength="6000" placeholder="参考图中的角色……"></textarea></label>
+<label class="check"><input id="useOptimize" type="checkbox">使用文本模型优化描述</label>
+<div id="optPanel" hidden><button id="optimize" class="secondary">优化描述</button><label>优化后的描述（可编辑）<textarea id="optimized" rows="5" maxlength="6000"></textarea></label></div>
+<div class="grid"><label>时长（秒，4–15）<input id="duration" type="number" min="4" max="15" step="1" value="15"></label>
+<label>比例<select id="ratio"><option>9:16</option><option>16:9</option><option>1:1</option><option>3:4</option><option>4:3</option><option>21:9</option></select></label>
+<label>分辨率<select id="resolution"><option>768P</option><option>2K</option></select></label></div>
+<label class="check"><input type="checkbox" id="audio" checked>生成原生音频</label>
+<p class="muted">请使用有权使用的素材。点击生成会调用付费 H3 接口；未开启优化时不会请求文本模型。</p>
+<button id="generate">生成视频</button><div class="resume"><label>已有任务 ID<input id="taskId" placeholder="可恢复此前生成任务"></label><button id="resume" class="secondary">查询 / 恢复</button></div>
+<p id="status" role="status" aria-live="polite"></p></section>
+<section><h2>03 / 成品预览</h2><video id="preview" controls playsinline hidden></video><a id="download" download hidden>下载 MP4</a></section>
+<section><h2>04 / 抖音发布</h2><p class="muted">首次请在抖音开放平台申请代发权限并授权账户；本工具不会收集抖音密码或 Cookie。发布后平台可能需要审核。</p>
+<div class="grid"><label>抖音 Open ID<input id="openId" autocomplete="off"></label><label>抖音 Access Token<input id="douyinToken" type="password" autocomplete="off" placeholder="OAuth 授权后取得"></label></div>
+<label>作品标题 / 描述<textarea id="caption" rows="3" maxlength="1000" placeholder="填写作品标题和描述"></textarea></label>
+<label>话题（空格分隔，可选）<input id="tags" placeholder="#动漫 #AI视频"></label>
+<label>可见范围<select id="visibility"><option value="1">仅自己（默认测试）</option><option value="0">公开</option><option value="2">好友可见</option></select></label>
+<label class="check"><input id="allowDownload" type="checkbox">允许其他人下载</label>
+<p class="muted">生成式 AI 内容请按平台要求标注；点击下方按钮即明确授权本次上传和发布。不会在生成结束后偷偷发布。</p>
+<button id="publish" disabled>上传并发布到抖音</button><p id="publishStatus" role="status" aria-live="polite"></p>
+<a href="https://developer.open-douyin.com/" target="_blank" rel="noreferrer">抖音开放平台</a></section>
+</main><script src="./video.js"></script></body></html>

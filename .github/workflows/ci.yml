@@ -29,7 +29,9 @@ jobs:
       - name: Import local controller
         run: python -c "import local_app; assert local_app.app"
       - name: Check browser JavaScript
-        run: node --check frontend/app.js
+        run: |
+          node --check frontend/app.js
+          node --check frontend/video.js
       - name: Install CPU vocal styling test dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg

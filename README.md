@@ -220,3 +220,20 @@ ssh -p 11079 heluofan@112.27.96.69
 默认“原版”完全保留已有 RVC 参数和音频链路。轻微可爱预设使用共振峰 1.06、清亮度 +1 dB、温暖度 -0.5 dB；软萌预设使用 1.09、+0.5、-1；明显幼态预设使用 1.12、+0.5、-1.5。预设不重置音高。它们是试听起点，不是模型实测最优值。
 
 共振峰使用现有 RVC 环境中的 Praat/Parselmouth Change gender，固定 pitch median=0、pitch range=1、duration=1，参考 [Praat 官方说明](https://praat.org/manual/Sound__Change_gender___.html)。EQ 使用现有 FFmpeg 的 treble/bass 滤波器。后处理可关闭，原版 RVC WAV 与调节后 WAV 分别保留。RVC Index、Protect、RMS 和 F0 也可独立调整。先用短清唱做试听。若缺少依赖，在服务器项目目录执行 `.venv-rvc/bin/python -m pip install 'praat-parselmouth>=0.4.5,<1' soundfile`；正常执行过 install_rvc.sh 的环境已经包含这些依赖。
+
+
+## AI 视频 / 抖音发布（本机独立页面）
+
+更新本机仓库后重新运行原来的本机启动脚本，点击首页「AI 视频 / 抖音」。不需要 SSH、GPU、服务器重新安装。视频模型在后端固定为 MiniMax-H3，走官方 V2 API；只使用参考图模式（1–9 张），4–15 秒、默认 15 秒、9:16、768P，可选 2K。成品由本机下载、预览并保存到用户目录 .cahngge/videos。保留任务 ID 可重新查询（官方查询窗口为 7 天）。
+
+H3 Key 和文本 Key 可填入页面，或者在启动前设置环境变量 H3_API_KEY、VIDEO_TEXT_API_KEY。H3_API_BASE 默认 https://api.minimax.io；VIDEO_TEXT_BASE 默认 https://api.minimax.io/v1；VIDEO_TEXT_MODEL 默认 MiniMax-M3，可通过环境变量改成你已有的单个 OpenAI 兼容文本模型。关闭优化时原描述直接进入 H3，不请求文本模型。文本模型和 H3 API 的计费独立。
+
+抖音需在开放平台申请「代替用户发布内容到抖音」能力（video.create.bind），完成 OAuth 授权取得 open_id 和 access_token。把两项填入页面（也可用 DOUYIN_ACCESS_TOKEN 环境变量），填写描述、话题、可见范围，预览成品后点击发布。程序直接调用官方 upload_video / create_video；默认仅自己可见，用户可选择公开。提交成功不代表通过审核。当前没有内置 OAuth 登录和刷新流程，token 过期需重新授权；不会保存 token 或登录 Cookie。如果创建请求结果不确定，锁定该任务以避免重复发布，请先到抖音核查。
+
+文档：
+- https://platform.minimax.io/docs/api-reference/video-generation-v2-create
+- https://platform.minimax.io/docs/api-reference/video-generation-v2-query
+- https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/upload-video
+- https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-create
+
+原翻唱页不再要求额外勾选两次素材授权；操作按钮附近保留明确的权利提示，点击保存或生成代表用户确认，后端校验未移除。首次部署社区权重的许可确认仍保留。请标注 AI 生成作品，并只使用拥有必要权利的素材。
