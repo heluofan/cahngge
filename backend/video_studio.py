@@ -206,7 +206,7 @@ def h3_payload(req: Generation) -> dict:
     if not req.prompt.strip():
         raise HTTPException(400, "请填写视频描述")
     # Reference order is explicit; the user prompt alone specifies layout/actions.
-    prompt = "参考图1是动漫人物，参考图2是背景。严格按照以下提示词生成：\n" + req.prompt
+    prompt = "参考图1是动漫人物，参考图2是背景。画面必须完整铺满指定画幅，四边均为实际画面，不得出现上下或左右黑边、边框、留白、画中画或模拟播放器界面。严格按照以下提示词生成：\n" + req.prompt
     content = [{"type": "text", "text": prompt}]
     for uri in req.images:
         match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
@@ -441,11 +441,51 @@ def run_ffmpeg(args: list[str], timeout: int = 600) -> None:
                             result.stderr.decode("utf-8", "replace")[-600:])
 
 
-def make_loop(source: Path, output: Path, start: float) -> None:
+def detect_black_borders(source: Path, start: float) -> str:
+    """Detect stable symmetric near-black bars, not transient dark edges."""
+    try:
+        result = subprocess.run(
+            [ffmpeg_exe(), "-hide_banner", "-nostdin", "-loglevel", "info",
+             "-ss", str(start), "-i", str(source), "-t", "1.1",
+             "-map", "0:v:0", "-vf", "cropdetect=limit=16:round=2:reset=0",
+             "-an", "-f", "null", "-"], capture_output=True, timeout=60)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode:
+        return ""
+    log = result.stderr.decode("utf-8", "replace")
+    stream = re.search(r"Video:[^\r\n]*?\b(\d{2,5})x(\d{2,5})\b", log)
+    crops = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", log)
+    if not stream or len(crops) < 8 or len(set(crops[-8:])) != 1:
+        return ""
+    iw, ih = map(int, stream.groups())
+    w, h, x, y = map(int, crops[-1])
+    right, bottom = iw-w-x, ih-h-y
+    if min(w,h) <= 0 or min(x,y,right,bottom) < 0:
+        return ""
+    # Only remove symmetric, substantial and plausible borders. Avoid
+    # aggressively cropping an intentionally dark scene.
+    if abs(x-right) > 4 or abs(y-bottom) > 4:
+        return ""
+    if max(x,right) > iw*0.25 or max(y,bottom) > ih*0.25:
+        return ""
+    if max(min(x,right), min(y,bottom)) < 4:
+        return ""
+    return f"crop={w}:{h}:{x}:{y},"
+
+
+def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True) -> None:
     # 31 forward frames + 29 reversed interior frames = 60 frames at 30 fps.
     # Excluding the two duplicated turning-point frames avoids a pause.
+    geometry = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,"
+    if full_bleed:
+        # Center-crop to an exact 16:9 with even dimensions. No stretching,
+        # padding, or black canvas. Retain the native size where possible.
+        geometry = (detect_black_borders(source, start) +
+                    "crop=w=32*floor(min(iw/16\\,ih/9)/2):"
+                    "h=18*floor(min(iw/16\\,ih/9)/2),setsar=1,")
     graph = ("[0:v]fps=30,trim=end_frame=31,setpts=PTS-STARTPTS,"
-             "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,split[f][r];"
+             + geometry + "split[f][r];"
              "[r]reverse,trim=start_frame=1:end_frame=30,setpts=PTS-STARTPTS[b];"
              "[f][b]concat=n=2:v=1:a=0,settb=1/30,setpts=N[out]")
     run_ffmpeg(["-ss", str(start), "-i", str(source),
@@ -460,7 +500,8 @@ def mv_path(task_id: str) -> Path:
 
 @router.post("/tasks/{task_id}/render")
 def render_mv(task_id: str, audio: UploadFile = File(...),
-              start: float = Form(0, ge=0, le=2.5)):
+              start: float = Form(0, ge=0, le=2.5),
+              full_bleed: bool = Form(True)):
     source = task_path(task_id)
     final = mv_path(task_id)
     if not source.is_file():
@@ -484,7 +525,7 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
                 raise HTTPException(400, "请选择完整翻唱音频")
             loop = root / "loop.mp4"
             output = root / "mv.mp4"
-            make_loop(source, loop, start)
+            make_loop(source, loop, start, full_bleed=full_bleed)
             # Measure decoded audio first: -shortest with a looping copied video
             # can overrun because of muxer buffering. Explicit duration prevents it.
             run_ffmpeg(["-i", str(input_audio), "-map", "0:a:0", "-t", "901",

@@ -96,6 +96,7 @@ function setBusy(value) {
 }
 $("useOptimize").onchange = () => { $("optPanel").hidden = !$("useOptimize").checked; };
 $("prompt").oninput = () => { $("optimized").value = ""; };
+$("ratio").addEventListener("change",()=>{$("fullBleed").checked=$("ratio").value==="16:9";});
 for (const id of ["character","background"]) {
   let url;
   $(id).onchange = () => {
@@ -200,7 +201,7 @@ $("render").onclick = async () => {
   const start=Number($("start").value);
   if (!Number.isFinite(start)||start<0||start>2.5) return $("renderStatus").textContent="截取起点须为0–2.5秒";
   rendering=true; $("render").disabled=true; $("generate").disabled=true; $("resume").disabled=true; $("publish").disabled=true;
-  const body=new FormData();body.append("audio",song,song.name||"cover.audio");body.append("start",String(start));
+  const body=new FormData();body.append("audio",song,song.name||"cover.audio");body.append("start",String(start));body.append("full_bleed",String($("fullBleed").checked));
   try {
     $("renderStatus").textContent="本机正在循环拼接并合成歌曲…";
     const res=await fetch(base+"/tasks/"+encodeURIComponent(task)+"/render",{method:"POST",body});

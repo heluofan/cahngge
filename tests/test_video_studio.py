@@ -12,6 +12,7 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p["model"], "MiniMax-H3")
         self.assertEqual(p["duration"], 4)
         self.assertIn("原始描述", p["content"][0]["text"])
+        self.assertIn("不得出现上下或左右黑边", p["content"][0]["text"])
         self.assertIn("中左下角", p["content"][0]["text"])
         self.assertNotIn("generate_audio", p)  # H3 compatible gateways reject unlisted fields
         self.assertEqual(p["content"][1]["role"], "reference_image")
@@ -131,6 +132,32 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
             probe = subprocess.run([v.ffmpeg_exe(), "-hide_banner", "-i", str(loop)], capture_output=True)
             self.assertIn("256x144", probe.stderr.decode("utf-8", "replace"))
             self.assertIn("DAR 16:9", probe.stderr.decode("utf-8", "replace"))
+
+    def test_full_bleed_crop_and_other_ratio(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "bordered.mp4"
+            loop = root / "loop.mp4"
+            raw = root / "frame.rgb"
+            # 192x108 red image in a 256x144 black canvas.
+            v.run_ffmpeg(["-f", "lavfi", "-i", "color=c=red:s=192x108:r=30",
+                          "-vf", "pad=256:144:32:18:black", "-t", "4",
+                          "-c:v", "libx264", str(source)])
+            self.assertEqual(v.detect_black_borders(source, 0), "crop=192:108:32:18,")
+            v.make_loop(source, loop, 0)
+            v.run_ffmpeg(["-i", str(loop), "-frames:v", "1", "-pix_fmt", "rgb24",
+                          "-f", "rawvideo", str(raw)])
+            # 192x108 is already 16:9 and both dimensions are even.
+            pixels = raw.read_bytes()
+            self.assertEqual(len(pixels), 192 * 108 * 3)
+            for idx in (0, (192*108-1)*3):
+                self.assertGreater(pixels[idx], 180)
+            v.make_loop(source, loop, 0, full_bleed=False)
+            v.run_ffmpeg(["-i", str(loop), "-frames:v", "1", "-pix_fmt", "rgb24",
+                          "-f", "rawvideo", str(raw)])
+            self.assertEqual(raw.stat().st_size, 256 * 144 * 3)
 
     def test_douyin_errors(self):
         with self.assertRaises(HTTPException):
