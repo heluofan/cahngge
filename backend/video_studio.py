@@ -253,11 +253,11 @@ def make_loop(source: Path, output: Path, start: float) -> None:
     graph = ("[0:v]fps=30,trim=end_frame=31,setpts=PTS-STARTPTS,"
              "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,split[f][r];"
              "[r]reverse,trim=start_frame=1:end_frame=30,setpts=PTS-STARTPTS[b];"
-             "[f][b]concat=n=2:v=1:a=0[out]")
-    run_ffmpeg(["-ss", str(start), "-i", str(source), "-t", "2",
+             "[f][b]concat=n=2:v=1:a=0,settb=1/30,setpts=N[out]")
+    run_ffmpeg(["-ss", str(start), "-i", str(source),
                 "-filter_complex", graph, "-map", "[out]", "-an",
-                "-c:v", "libx264", "-preset", "fast", "-crf", "19",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)])
+                "-c:v", "libx264", "-bf", "0", "-preset", "fast", "-crf", "19",
+                "-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart", str(output)])
 
 
 def mv_path(task_id: str) -> Path:
@@ -291,21 +291,19 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
             loop = root / "loop.mp4"
             output = root / "mv.mp4"
             make_loop(source, loop, start)
-            # Copy the already encoded H.264 loop; encode only song audio.
-            # Limit duration/size to bound local resource use; reject truncation.
-            run_ffmpeg(["-stream_loop", "-1", "-i", str(loop), "-i", str(input_audio),
-                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                        "-c:a", "aac", "-b:a", "192k", "-shortest", "-t", "901",
-                        "-fs", str(MAX_MV), "-movflags", "+faststart", str(output)])
-            if not output.is_file() or output.stat().st_size >= MAX_MV - 1024 * 1024:
-                raise HTTPException(413, "成品太大，请降低分辨率")
-            # Probe audio duration via FFmpeg's decoded PCM sample count.
-            # A cap of 900 seconds is the existing studio's song limit.
+            # Measure decoded audio first: -shortest with a looping copied video
+            # can overrun because of muxer buffering. Explicit duration prevents it.
             run_ffmpeg(["-i", str(input_audio), "-map", "0:a:0", "-t", "901",
                         "-ac", "1", "-ar", "1000", "-f", "s16le", str(root / "duration.pcm")])
             seconds = (root / "duration.pcm").stat().st_size / 2000
             if seconds <= 0 or seconds > 900:
                 raise HTTPException(400, "歌曲时长必须在0–15分钟之间")
+            run_ffmpeg(["-stream_loop", "-1", "-i", str(loop), "-i", str(input_audio),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                        "-c:a", "aac", "-b:a", "192k", "-t", str(seconds),
+                        "-fs", str(MAX_MV), "-movflags", "+faststart", str(output)])
+            if not output.is_file() or output.stat().st_size >= MAX_MV - 1024 * 1024:
+                raise HTTPException(413, "成品太大，请降低分辨率")
             os.replace(loop, source.with_suffix(".loop.mp4"))
             os.replace(output, final)
         return {"ready": True, "duration": seconds, "loop_duration": 2}
