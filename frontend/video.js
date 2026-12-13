@@ -342,7 +342,7 @@ $("generate").onclick = async () => {
     sessionStorage.setItem("cahngge.h3.task",task);
     showH3Request(result.request,snapshot,"本次实际发送给配置的 H3 接口的请求（任务 "+task+"）");
     await poll(task,run,connection);
-  } catch(e) { status(e.message + (task ? "；可查询已有任务，请勿重复扣费生成。" : "")); }
+  } catch(e) { status(e.message + (task ? "；本次任务 ID：" + task + "，可粘贴到下方查询进度。" : "")); }
   finally { setBusy(false); }
 };
 $("resume").onclick = async () => {
@@ -508,7 +508,7 @@ $("publish").onclick = async () => {
     publishStatus(e.message + "；请先查询任务状态或检查抖音作品，再决定是否重试。");
   } finally { $("generate").disabled=false; $("resume").disabled=false; }
 };
-$("taskId").value = sessionStorage.getItem("cahngge.h3.task") || "";
+$("taskId").value = "";  // 不自动回填：每次点生成都创建全新任务，可反复重做挑最好
 
 
 })();
