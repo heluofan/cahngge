@@ -18,6 +18,58 @@ const status = message => { $("status").textContent = message; };
 const publishStatus = message => { $("publishStatus").textContent = message; };
 const h3 = () => ({header:"X-H3-Key", key:$("h3key").value.trim(), apiBase:$("h3Base").value.trim()});
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+let configLoaded = false, saveQueue = Promise.resolve(), savedConfig = null;
+const configFields = ["h3Base","h3key","textBase","textKey","textModel"];
+const configStatus = message => { $("videoConfigStatus").textContent = message; };
+function snapshot() {
+  return {h3_base:$("h3Base").value.trim(), text_base:$("textBase").value.trim(),
+          text_model:$("textModel").value.trim(), h3_key:$("h3key").value.trim()||null,
+          text_key:$("textKey").value.trim()||null};
+}
+function showSaved(c) {
+  savedConfig=c;
+  const h3Same=$("h3Base").value.trim().replace(/\/+$/,"")===c.h3_base;
+  const textSame=$("textBase").value.trim().replace(/\/+$/,"")===c.text_base;
+  $("h3key").placeholder=h3Same&&c.h3_configured?"已配置 Key（留空继续使用）":"请输入 H3 API Key";
+  $("textKey").placeholder=textSame&&c.text_configured?"已配置 Key（留空继续使用）":"请输入文本 API Key";
+}
+function saveConfig(clearKind) {
+  const data=snapshot();
+  if (clearKind==="h3") {data.clear_h3_key=true;data.h3_key=null;}
+  if (clearKind==="text") {data.clear_text_key=true;data.text_key=null;}
+  const execute=async()=>{
+    if (!configLoaded) throw new Error("本机模型配置尚未加载成功，请刷新页面");
+    const c=await call("/config",{method:"POST",body:data});
+    if (data.h3_key&&$("h3key").value.trim()===data.h3_key) $("h3key").value="";
+    if (data.text_key&&$("textKey").value.trim()===data.text_key) $("textKey").value="";
+    if (clearKind==="h3") $("h3key").value="";
+    if (clearKind==="text") $("textKey").value="";
+    showSaved(c);
+    configStatus("已保存到本机，下次启动自动恢复。");
+    return c;
+  };
+  const result=saveQueue.then(execute);
+  saveQueue=result.catch(()=>{});
+  return result.catch(e=>{configStatus("未保存："+e.message);throw e;});
+}
+for(const id of configFields) {
+  $(id).addEventListener("change",()=>{if(configLoaded) saveConfig().catch(()=>{});});
+}
+$("saveVideoConfig").onclick=()=>saveConfig().catch(()=>{});
+$("clearH3Key").onclick=()=>{if(confirm("清除当前地址的已保存视频 Key？")) saveConfig("h3").catch(()=>{});};
+$("clearTextKey").onclick=()=>{if(confirm("清除当前地址的已保存文本 Key？")) saveConfig("text").catch(()=>{});};
+const configReady=call("/config").then(c=>{
+  $("h3Base").value=c.h3_base; $("textBase").value=c.text_base; $("textModel").value=c.text_model;
+  configLoaded=true; showSaved(c);
+  configStatus("本机配置已加载。");
+}).catch(e=>configStatus("读取配置失败："+e.message)).finally(()=>{
+  for(const id of [...configFields,"saveVideoConfig","clearH3Key","clearTextKey"]) $(id).disabled=false;
+});
+for(const id of [...configFields,"saveVideoConfig","clearH3Key","clearTextKey"]) $(id).disabled=true;
+async function ensureSaved(){
+  await configReady;
+  return saveConfig();
+}
 function resetPreview() {
   ready = false; sourceReady = false; $("render").disabled = true;
   for (const id of ["loopPreview","mvPreview"]) { const el = $(id); el.pause(); el.removeAttribute("src"); el.load(); el.hidden=true; }
@@ -55,6 +107,7 @@ $("song").onchange=()=>{songFromCover=null;$("songInfo").textContent=$("song").f
 async function optimize() {
   const prompt = $("prompt").value;
   if (!prompt.trim()) throw new Error("请先填写原始描述");
+  await ensureSaved();
   const result = await call("/optimize", {method:"POST", body:{prompt,model:$("textModel").value.trim()}, header:"X-Text-Key", key:$("textKey").value.trim(),apiBase:$("textBase").value.trim()});
   if ($("prompt").value !== prompt) throw new Error("原始描述已改变，请重新优化");
   $("optimized").value = result.prompt;
@@ -103,6 +156,7 @@ $("generate").onclick = async () => {
   if (!raw.trim()) return status("请填写视频描述");
   setBusy(true); resetPreview(); const run = ++generation;
   try {
+    await ensureSaved();
     const connection = h3();
     let prompt = raw;
     if ($("useOptimize").checked) prompt = $("optimized").value.trim() || await optimize();
@@ -119,7 +173,7 @@ $("resume").onclick = async () => {
   const id = $("taskId").value.trim();
   if (!id) return status("请输入任务 ID");
   setBusy(true); resetPreview(); task=id; const run=++generation;
-  try { sessionStorage.setItem("cahngge.h3.task",task); await poll(task,run,h3()); }
+  try { await ensureSaved(); sessionStorage.setItem("cahngge.h3.task",task); await poll(task,run,h3()); }
   catch(e) { status(e.message); }
   finally { setBusy(false); }
 };
@@ -166,6 +220,6 @@ $("publish").onclick = async () => {
   } finally { $("generate").disabled=false; $("resume").disabled=false; }
 };
 $("taskId").value = sessionStorage.getItem("cahngge.h3.task") || "";
-call("/config").then(c=>{if (!$("textModel").matches(":focus")) $("textModel").value=c.text_model; if (!$("h3Base").matches(":focus")) $("h3Base").value=c.h3_base; if (!$("textBase").matches(":focus")) $("textBase").value=c.text_base;}).catch(e=>status(e.message));
+
 
 })();

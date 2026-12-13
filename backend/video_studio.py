@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -16,8 +17,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Header, UploadFile, File, Form
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, StrictInt
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field, StrictInt, SecretStr
 
 router = APIRouter(prefix="/local/video")
 MODEL = "MiniMax-H3"
@@ -30,6 +31,9 @@ MAX_VIDEO = 128 * 1024 * 1024
 MAX_AUDIO = 250 * 1024 * 1024
 MAX_MV = 512 * 1024 * 1024
 RENDER_LOCK = threading.Lock()
+SETTINGS_PATH = Path(os.getenv("CAHNGGE_VIDEO_SETTINGS", str(Path.home() / ".cahngge" / "video-settings.json")))
+SETTINGS_LOCK = threading.RLock()
+CREDENTIAL_SERVICE = "cahngge-video-studio"
 
 
 class Prompt(BaseModel):
@@ -46,6 +50,16 @@ class Generation(Prompt):
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=2, max_length=2)
     generate_audio: Literal[False] = False
+
+
+class ModelSettings(BaseModel):
+    h3_base: str = Field(min_length=1, max_length=2048)
+    text_base: str = Field(min_length=1, max_length=2048)
+    text_model: str = Field(min_length=1, max_length=200)
+    h3_key: SecretStr | None = None
+    text_key: SecretStr | None = None
+    clear_h3_key: bool = False
+    clear_text_key: bool = False
 
 
 class Publish(BaseModel):
@@ -82,6 +96,86 @@ def api_base(value: str | None, default: str, kind: str) -> str:
     if url.endswith("/chat/completions"):
         return url[:-len("/chat/completions")]
     return url
+
+
+def read_settings() -> dict:
+    defaults = {"h3_base": H3, "text_base": TEXT_BASE, "text_model": TEXT_MODEL}
+    with SETTINGS_LOCK:
+        if not SETTINGS_PATH.exists():
+            return defaults
+        try:
+            saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict):
+                raise ValueError()
+            for field in defaults:
+                if isinstance(saved.get(field), str) and saved[field].strip():
+                    defaults[field] = saved[field]
+        except (OSError, ValueError):
+            raise HTTPException(500, "无法读取本机视频配置，请检查 video-settings.json")
+    return defaults
+
+
+def credential_account(kind: str, endpoint: str) -> str:
+    # Bind credentials to the full normalized endpoint, never reuse them for
+    # a newly typed gateway address.
+    canonical = api_base(endpoint, H3 if kind == "h3" else TEXT_BASE, kind)
+    return kind + "-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def credential_read(kind: str, endpoint: str) -> str | None:
+    import keyring
+    try:
+        return keyring.get_password(CREDENTIAL_SERVICE, credential_account(kind, endpoint))
+    except keyring.errors.KeyringError:
+        return None
+
+
+def credential_update(kind: str, endpoint: str, value: str | None, clear: bool) -> None:
+    import keyring
+    account = credential_account(kind, endpoint)
+    try:
+        if clear:
+            try:
+                keyring.delete_password(CREDENTIAL_SERVICE, account)
+            except keyring.errors.PasswordDeleteError:
+                if keyring.get_password(CREDENTIAL_SERVICE, account) is not None:
+                    raise
+        elif value:
+            keyring.set_password(CREDENTIAL_SERVICE, account, value)
+    except keyring.errors.KeyringError:
+        raise HTTPException(503, "系统凭据库不可用，Key 未保存。Windows 请检查凭据管理器；Linux 需启用 Secret Service 或 KWallet。")
+
+
+def resolve_model_key(kind: str, value: str | None, endpoint: str) -> str:
+    env = "H3_API_KEY" if kind == "h3" else "VIDEO_TEXT_API_KEY"
+    default = H3 if kind == "h3" else TEXT_BASE
+    if value and value.strip():
+        return secret(value, env)
+    saved = credential_read(kind, endpoint)
+    if saved:
+        return secret(saved, env)
+    # Environment credentials belong to their configured endpoint only.
+    if api_base(endpoint, default, kind) == api_base(default, default, kind):
+        return secret(None, env)
+    raise HTTPException(400, "当前 API 地址没有已保存的 Key，请填写一次。")
+
+
+def write_settings(data: dict) -> None:
+    temp = None
+    try:
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=SETTINGS_PATH.parent,
+                                         delete=False) as f:
+            temp = Path(f.name)
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, SETTINGS_PATH)
+    except OSError:
+        raise HTTPException(500, "无法保存本机视频配置，请检查用户目录权限")
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def task_path(task_id: str) -> Path:
@@ -140,20 +234,58 @@ def douyin_data(data: dict) -> dict:
     return data.get("data") or {}
 
 
+def public_settings() -> dict:
+    saved = read_settings()
+    def has_key(kind: str, endpoint: str, default: str, env: str) -> bool:
+        return bool(credential_read(kind, endpoint) or (
+            api_base(endpoint, default, kind) == api_base(default, default, kind) and os.getenv(env)))
+    return {"video_model": MODEL, **saved,
+            "h3_configured": has_key("h3", saved["h3_base"], H3, "H3_API_KEY"),
+            "text_configured": has_key("text", saved["text_base"], TEXT_BASE, "VIDEO_TEXT_API_KEY"),
+            "h3_saved": bool(credential_read("h3", saved["h3_base"])),
+            "text_saved": bool(credential_read("text", saved["text_base"])),
+            "douyin_configured": bool(os.getenv("DOUYIN_ACCESS_TOKEN"))}
+
+
 @router.get("/config")
 def config():
-    return {"video_model": MODEL, "text_model": TEXT_MODEL,
-            "h3_base": H3, "text_base": TEXT_BASE,
-            "h3_configured": bool(os.getenv("H3_API_KEY")),
-            "text_configured": bool(os.getenv("VIDEO_TEXT_API_KEY")),
-            "douyin_configured": bool(os.getenv("DOUYIN_ACCESS_TOKEN"))}
+    return JSONResponse(public_settings(), headers={"Cache-Control": "no-store"})
+
+
+@router.post("/config")
+def save_config(req: ModelSettings):
+    h3_base = req.h3_base.strip().rstrip("/")
+    text_base = req.text_base.strip().rstrip("/")
+    api_base(h3_base, H3, "h3")
+    api_base(text_base, TEXT_BASE, "text")
+    if not req.text_model.strip():
+        raise HTTPException(400, "文本模型名称不能为空")
+    changes = []
+    for kind, endpoint, key, clear in (
+        ("h3", h3_base, req.h3_key, req.clear_h3_key),
+        ("text", text_base, req.text_key, req.clear_text_key),
+    ):
+        value = key.get_secret_value().strip() if key else ""
+        if value and ("\r" in value or "\n" in value or len(value) > 8192):
+            raise HTTPException(400, "API Key 格式错误")
+        if value and clear:
+            raise HTTPException(400, "不能同时设置和清除 Key")
+        if value or clear:
+            changes.append((kind, endpoint, value, clear))
+    with SETTINGS_LOCK:
+        for args in changes:
+            credential_update(*args)
+        write_settings({"h3_base": h3_base, "text_base": text_base,
+                        "text_model": req.text_model.strip()})
+        return JSONResponse(public_settings(), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/optimize")
 async def optimize(req: OptimizePrompt, x_text_key: Annotated[str | None, Header()] = None,
                    x_text_base: Annotated[str | None, Header()] = None):
-    key = secret(x_text_key, "VIDEO_TEXT_API_KEY")
-    data = await upstream("POST", api_base(x_text_base, TEXT_BASE, "text") + "/chat/completions",
+    endpoint = x_text_base or read_settings()["text_base"]
+    key = resolve_model_key("text", x_text_key, endpoint)
+    data = await upstream("POST", api_base(endpoint, TEXT_BASE, "text") + "/chat/completions",
         headers={"Authorization": "Bearer " + key},
         json={"model": req.model, "messages": [
             {"role": "system", "content": "你是短视频导演。只输出优化后的中文视频描述。必须保留用户指定的人物位置、尺寸、两张参考图的用途、背景、动作和镜头约束，不得改变布局或增加无关人物。适合4秒静音循环动画，不要输出解释。"},
@@ -170,8 +302,9 @@ async def optimize(req: OptimizePrompt, x_text_key: Annotated[str | None, Header
 @router.post("/generate")
 async def generate(req: Generation, x_h3_key: Annotated[str | None, Header()] = None,
                    x_h3_base: Annotated[str | None, Header()] = None):
-    key = secret(x_h3_key, "H3_API_KEY")
-    data = await upstream("POST", api_base(x_h3_base, H3, "h3") + "/video_generation",
+    endpoint = x_h3_base or read_settings()["h3_base"]
+    key = resolve_model_key("h3", x_h3_key, endpoint)
+    data = await upstream("POST", api_base(endpoint, H3, "h3") + "/video_generation",
                           headers={"Authorization": "Bearer " + key}, json=h3_payload(req))
     task_id = str(data.get("task_id") or "")
     task_path(task_id)
@@ -214,8 +347,9 @@ async def save_video(url: str, destination: Path):
 async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
                  x_h3_base: Annotated[str | None, Header()] = None):
     path = task_path(task_id)
-    key = secret(x_h3_key, "H3_API_KEY")
-    data = await upstream("GET", api_base(x_h3_base, H3, "h3") + "/query/video_generation/" + task_id,
+    endpoint = x_h3_base or read_settings()["h3_base"]
+    key = resolve_model_key("h3", x_h3_key, endpoint)
+    data = await upstream("GET", api_base(endpoint, H3, "h3") + "/query/video_generation/" + task_id,
                           headers={"Authorization": "Bearer " + key})
     task = data.get("task") or {}
     if task.get("model") != MODEL:

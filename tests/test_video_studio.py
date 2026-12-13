@@ -25,6 +25,40 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             v.api_base("file:///tmp/private", "", "h3")
 
+    def test_saved_settings_and_key_restore(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        passwords = {}
+        def store(service, account, value):
+            passwords[(service, account)] = value
+        def retrieve(service, account):
+            return passwords.get((service, account))
+        def delete(service, account):
+            passwords.pop((service, account), None)
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(v, "SETTINGS_PATH", Path(temp) / "settings.json"), \
+                patch("keyring.set_password", side_effect=store), \
+                patch("keyring.get_password", side_effect=retrieve), \
+                patch("keyring.delete_password", side_effect=delete):
+            req = v.ModelSettings(h3_base="https://custom.example/v2", text_base="https://text.example/v1",
+                                  text_model="my-model", h3_key="test-h3-secret", text_key="test-text-secret")
+            response = json.loads(v.save_config(req).body)
+            self.assertTrue(response["h3_saved"])
+            self.assertTrue(response["text_saved"])
+            self.assertNotIn("test-h3-secret", str(response))
+            self.assertNotIn("test-text-secret", v.SETTINGS_PATH.read_text())
+            self.assertEqual(v.read_settings()["text_model"], "my-model")
+            self.assertEqual(v.resolve_model_key("h3", None, "https://custom.example"), "test-h3-secret")
+            self.assertEqual(v.resolve_model_key("text", None, "https://text.example/v1"), "test-text-secret")
+            with self.assertRaises(HTTPException):
+                v.resolve_model_key("h3", None, "https://other.example")
+            v.save_config(v.ModelSettings(h3_base=req.h3_base, text_base=req.text_base, text_model=req.text_model))
+            self.assertTrue(v.public_settings()["h3_saved"])
+            v.save_config(v.ModelSettings(h3_base=req.h3_base, text_base=req.text_base,
+                                          text_model=req.text_model, clear_h3_key=True))
+            self.assertFalse(v.public_settings()["h3_saved"])
+
     def test_prompt_controls_position_without_override(self):
         p = v.h3_payload(v.Generation(prompt="人物在右上角", images=[IMAGE, IMAGE]))
         self.assertIn("人物在右上角", p["content"][0]["text"])
