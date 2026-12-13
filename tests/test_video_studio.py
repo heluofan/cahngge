@@ -13,9 +13,14 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p["duration"], 4)
         self.assertIn("原始描述", p["content"][0]["text"])
         self.assertIn("中左下角", p["content"][0]["text"])
-        self.assertFalse(p["generate_audio"])
+        self.assertNotIn("generate_audio", p)  # H3 compatible gateways reject unlisted fields
         self.assertEqual(p["content"][1]["role"], "reference_image")
-        self.assertEqual(p["ratio"], "9:16")
+        self.assertEqual(p["ratio"], "16:9")
+
+    def test_explicit_aspect_ratios(self):
+        for ratio in ("16:9", "21:9", "4:3", "1:1", "3:4", "9:16"):
+            p = v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], ratio=ratio))
+            self.assertEqual(p["ratio"], ratio)
 
     def test_user_api_base(self):
         self.assertEqual(v.api_base("https://example.com/gateway/v2/video_generation", "", "h3"),
@@ -115,12 +120,17 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
             root = Path(temp)
             source = root / "sample.mp4"
             loop = root / "loop.mp4"
-            v.run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=128x128:rate=30",
+            v.run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=256x144:rate=30",
                           "-t", "4", "-c:v", "libx264", str(source)])
             v.make_loop(source, loop, 0)
             raw = root / "frames.raw"
             v.run_ffmpeg(["-i", str(loop), "-f", "rawvideo", "-pix_fmt", "gray", str(raw)])
-            self.assertEqual(raw.stat().st_size, 60 * 128 * 128)
+            self.assertEqual(raw.stat().st_size, 60 * 256 * 144)
+            # Probe displayed geometry independently of total pixel count.
+            import subprocess
+            probe = subprocess.run([v.ffmpeg_exe(), "-hide_banner", "-i", str(loop)], capture_output=True)
+            self.assertIn("256x144", probe.stderr.decode("utf-8", "replace"))
+            self.assertIn("DAR 16:9", probe.stderr.decode("utf-8", "replace"))
 
     def test_douyin_errors(self):
         with self.assertRaises(HTTPException):

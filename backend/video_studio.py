@@ -46,7 +46,7 @@ class OptimizePrompt(Prompt):
 
 class Generation(Prompt):
     duration: StrictInt = Field(default=4, ge=4, le=4)
-    ratio: Literal["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"] = "9:16"
+    ratio: Literal["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=2, max_length=2)
 
