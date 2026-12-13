@@ -100,8 +100,7 @@ function setBusy(value) {
   $("generate").disabled = value;
   $("resume").disabled = value;
 }
-$("useOptimize").onchange = () => { $("optPanel").hidden = !$("useOptimize").checked; };
-$("prompt").oninput = () => { $("optimized").value = ""; };
+// The prompt textarea is the only text source for paid H3 generation.
 $("ratio").addEventListener("change",()=>{$("fullBleed").checked=$("ratio").value==="16:9";refreshLayouts();});
 for (const id of ["character","background"]) {
   let url;
@@ -243,23 +242,51 @@ async function optimize() {
   await ensureSaved();
   const result = await call("/optimize", {method:"POST", body:{prompt,model:$("textModel").value.trim()}, header:"X-Text-Key", key:$("textKey").value.trim(),apiBase:$("textBase").value.trim()});
   if ($("prompt").value !== prompt) throw new Error("原始描述已改变，请重新优化");
-  $("optimized").value = result.prompt;
+  $("prompt").value = result.prompt;
   return result.prompt;
 }
 $("optimize").onclick = async () => {
   $("optimize").disabled = true;
-  try { status("正在优化描述…"); await optimize(); status("描述已优化，可直接编辑。"); }
+  try { status("正在优化描述…"); await optimize(); status("优化结果已填入唯一提示词框，请检查、编辑后再点击生成。"); }
   catch(e) { status(e.message); }
   finally { $("optimize").disabled = false; }
 };
-function readImage(file) {
-  return new Promise((resolve,reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error("无法读取图片"));
-    reader.readAsDataURL(file);
-  });
+function currentGeneration() {
+  if (layoutBusy || !selectedFrame || $("selectedLayoutPreview").hidden ||
+      $("selectedLayoutPreview").getAttribute("src") !== selectedFrame)
+    throw new Error("请先选择一张构图预设，确认完整首帧已显示");
+  const prompt=$("prompt").value;
+  if (!prompt.trim()) throw new Error("请填写视频描述");
+  return {prompt,duration:4,ratio:$("ratio").value,resolution:$("resolution").value,
+          layout_mode:"first_frame",images:[selectedFrame]};
 }
+function showH3Request(payload, snapshot, label) {
+  const content=payload?.content;
+  if (!Array.isArray(content) || content.length!==2 ||
+      content[0]?.type!=="text" || content[0].text!==snapshot.prompt ||
+      content[1]?.type!=="image_url" || content[1].role!=="first_frame" ||
+      content[1].image_url?.url!==snapshot.images[0]) {
+    throw new Error("H3 请求核对失败：图片或提示词与页面提交内容不同");
+  }
+  $("h3Audit").hidden=false;
+  $("h3AuditTitle").textContent=label;
+  $("h3AuditImage").src=content[1].image_url.url;
+  $("h3AuditPrompt").value=content[0].text;
+  $("h3AuditParams").textContent=JSON.stringify({
+    model:payload.model,duration:payload.duration,ratio:payload.ratio,
+    resolution:payload.resolution,image_count:1,image_role:content[1].role
+  },null,2);
+}
+$("inspectH3").onclick=async()=>{
+  $("inspectH3").disabled=true;
+  try {
+    const snapshot=currentGeneration();
+    const result=await call("/preview-request",{method:"POST",body:snapshot});
+    showH3Request(result.request,snapshot,"本机待提交请求快照（未调用 H3、不扣费）");
+    status("请求检查通过：仅1张首帧，提示词逐字一致。");
+  } catch(e){status(e.message);}
+  finally{$("inspectH3").disabled=false;}
+};
 async function poll(id, run, connection) {
   for (let i=0; i<240 && run===generation; i++) {
     const result = await call("/tasks/" + encodeURIComponent(id), connection);
@@ -281,26 +308,23 @@ async function poll(id, run, connection) {
 }
 $("generate").onclick = async () => {
   if (busy || rendering) return;
-  const files = [$("character").files[0], $("background").files[0]];
-  const duration = 4;
-  if (files.some(f=>!f)) return status("请分别上传动漫人物和背景两张参考图");
-  if (files.some(f=>!["image/jpeg","image/png","image/webp"].includes(f.type) || f.size>30*1024*1024) || files.reduce((sum,f)=>sum+f.size,0)>46*1024*1024) return status("图片格式或大小超限");
-  if (layoutBusy || !selectedFrame) return status("请先选择一张构图预设");
-  const frame=selectedFrame, ratio=$("ratio").value;
-  const raw = $("prompt").value;
-  if (!raw.trim()) return status("请填写视频描述");
-  setBusy(true); resetPreview(); task=""; const run = ++generation;
+  let snapshot;
+  try {snapshot=currentGeneration();} catch(e){return status(e.message);}
+  setBusy(true); resetPreview(); task=""; $("h3Audit").hidden=true; const run = ++generation;
   try {
     await ensureSaved();
     const connection = h3();
-    let prompt = raw;
-    if ($("useOptimize").checked) prompt = $("optimized").value.trim() || await optimize();
-    status("正在将选中的人物＋背景完整构图作为唯一首帧提交 MiniMax-H3…");
-    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio,resolution:$("resolution").value,layout_mode:"first_frame",images:[frame]}});
+    // Re-check the visible editor/preview after the asynchronous config save.
+    // If the user changed the inputs, do not submit the stale snapshot.
+    if(JSON.stringify(currentGeneration())!==JSON.stringify(snapshot))
+      throw new Error("构图或提示词已变化，请重新点击生成");
+    status("正在提交：1张选中首帧＋提示词框原文，不附加、不自动优化…");
+    const result = await call("/generate",{method:"POST",...connection,body:snapshot});
     task = result.task_id; $("taskId").value = task;
     sessionStorage.setItem("cahngge.h3.task",task);
+    showH3Request(result.request,snapshot,"本次实际发送给配置的 H3 接口的请求（任务 "+task+"）");
     await poll(task,run,connection);
-  } catch(e) { status(e.message + (task ? "；可查询已有任务。" : "")); }
+  } catch(e) { status(e.message + (task ? "；可查询已有任务，请勿重复扣费生成。" : "")); }
   finally { setBusy(false); }
 };
 $("resume").onclick = async () => {

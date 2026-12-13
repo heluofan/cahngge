@@ -8,41 +8,32 @@ IMAGE = "data:image/png;base64,aGVsbG8="
 
 class VideoTests(unittest.IsolatedAsyncioTestCase):
     def test_strict_h3_payload(self):
-        p = v.h3_payload(v.Generation(prompt="人物位于中左下角，原始描述", images=[IMAGE, IMAGE]))
-        self.assertEqual(p["model"], "MiniMax-H3")
-        self.assertEqual(p["duration"], 4)
-        self.assertIn("原始描述", p["content"][0]["text"])
-        self.assertIn("不得出现上下或左右黑边", p["content"][0]["text"])
-        self.assertIn("中左下角", p["content"][0]["text"])
-        self.assertNotIn("generate_audio", p)  # H3 compatible gateways reject unlisted fields
-        self.assertEqual(p["content"][1]["role"], "reference_image")
-        self.assertEqual(p["ratio"], "16:9")
+        prompt = "  Use this exact first frame.\n人物只张嘴闭嘴。  "
+        p = v.h3_payload(v.Generation(prompt=prompt, images=[IMAGE]))
+        self.assertEqual(p, {
+            "model": "MiniMax-H3", "duration": 4, "ratio": "adaptive", "resolution": "768P",
+            "content": [{"type":"text","text":prompt},
+                        {"type":"image_url","image_url":{"url":IMAGE},"role":"first_frame"}],
+        })
 
     def test_first_frame_layout(self):
         p = v.h3_payload(v.Generation(prompt="轻轻摇晃", images=[IMAGE], layout_mode="first_frame"))
-        self.assertEqual(p["ratio"], "adaptive")
-        self.assertEqual(len(p["content"]), 2)
-        self.assertEqual(p["content"][1]["role"], "first_frame")
-        self.assertIn("不允许任何自作主张、自作聪明", p["content"][0]["text"])
-        self.assertIn("身体位置不要动", p["content"][0]["text"])
-        self.assertIn("背景的每个物体", p["content"][0]["text"])
-        self.assertIn("以上约束优先", p["content"][0]["text"])
-        self.assertEqual(p["content"][1]["image_url"]["url"], IMAGE)
-        self.assertNotIn("layer", p)
-        self.assertNotIn("generate_audio", p)
-        with self.assertRaises(HTTPException):
-            v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], layout_mode="first_frame"))
-        with self.assertRaises(HTTPException):
-            v.h3_payload(v.Generation(prompt="test", images=[IMAGE]))
-
-    def test_green_screen_mode_removed(self):
+        self.assertEqual(len(p["content"]),2)
+        self.assertEqual(p["content"][0]["text"],"轻轻摇晃")
+        self.assertEqual(p["content"][1]["image_url"]["url"],IMAGE)
+        for images in ([],[IMAGE,IMAGE],[IMAGE,IMAGE,IMAGE]):
+            with self.assertRaises(ValidationError):
+                v.Generation(prompt="test", images=images)
+        for mode in ("references","character_layer"):
+            with self.assertRaises(ValidationError):
+                v.Generation(prompt="test",images=[IMAGE],layout_mode=mode)
         with self.assertRaises(ValidationError):
-            v.Generation(prompt="唱歌",images=[IMAGE],layout_mode="character_layer")
+            v.Generation(prompt="test",images=[IMAGE],background=IMAGE)
 
     def test_explicit_aspect_ratios(self):
-        for ratio in ("16:9", "21:9", "4:3", "1:1", "3:4", "9:16"):
-            p = v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], ratio=ratio))
-            self.assertEqual(p["ratio"], ratio)
+        for ratio in ("16:9","21:9","4:3","1:1","3:4","9:16"):
+            p=v.h3_payload(v.Generation(prompt="test",images=[IMAGE],ratio=ratio))
+            self.assertEqual(p["ratio"],"adaptive")
 
     def test_user_api_base(self):
         self.assertEqual(v.api_base("https://example.com/gateway/v2/video_generation", "", "h3"),
@@ -115,25 +106,56 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(v.public_settings()["douyin_saved"])
 
     def test_prompt_controls_position_without_override(self):
-        p = v.h3_payload(v.Generation(prompt="人物在右上角", images=[IMAGE, IMAGE]))
-        self.assertIn("人物在右上角", p["content"][0]["text"])
-        self.assertNotIn("中左下角", p["content"][0]["text"])
+        prompt="  Use the provided image exactly.\nKeep background unchanged.  "
+        p=v.h3_payload(v.Generation(prompt=prompt,images=[IMAGE]))
+        self.assertEqual(p["content"][0]["text"],prompt)
 
     def test_invalid_duration_and_images(self):
-        for value in [2, 3, 5, 16, 4.5, "4"]:
+        for value in [2,3,5,16,4.5,"4"]:
             with self.assertRaises(ValidationError):
-                v.Generation(prompt="test", images=[IMAGE, IMAGE], duration=value)
+                v.Generation(prompt="test",images=[IMAGE],duration=value)
         with self.assertRaises(ValidationError):
-            v.Generation(prompt="test", images=[])
+            v.Generation(prompt="test",images=[])
+        for image in ["https://example.com/a.png","data:image/png;base64,===="]:
+            with self.assertRaises(HTTPException):
+                v.h3_payload(v.Generation(prompt="test",images=[image]))
         with self.assertRaises(HTTPException):
-            v.h3_payload(v.Generation(prompt="test", images=["https://example.com/a.png", IMAGE]))
+            v.h3_payload(v.Generation(prompt="  ",images=[IMAGE]))
 
     async def test_generation_only_calls_h3(self):
-        with patch.object(v, "upstream", new=AsyncMock(return_value={"task_id":"abc123"})) as mock:
-            result = await v.generate(v.Generation(prompt="原始描述", images=[IMAGE, IMAGE]), "key")
-            self.assertEqual(result["task_id"], "abc123")
+        import json
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        app=FastAPI()
+        app.include_router(v.router)
+        prompt="  Exact English prompt.\n只唱歌。  "
+        # Three distinguishable A/B/C data URLs; only C is permitted upstream.
+        a="data:image/png;base64,QQ=="
+        b="data:image/png;base64,Qg=="
+        c="data:image/png;base64,Qw=="
+        body={"prompt":prompt,"images":[c],"layout_mode":"first_frame"}
+        with patch.object(v,"upstream",new=AsyncMock(return_value={"task_id":"abc123"})) as mock:
+            with TestClient(app) as client:
+                preview=client.post("/local/video/preview-request",json=body)
+                self.assertEqual(preview.status_code,200)
+                mock.assert_not_awaited()
+                for bad in ({**body,"images":[a,b]},{**body,"images":[a,b,c]},
+                            {**body,"layout_mode":"references"},{**body,"background":b}):
+                    self.assertEqual(client.post("/local/video/generate",json=bad).status_code,422)
+                mock.assert_not_awaited()
+                response=client.post("/local/video/generate",json=body,headers={
+                    "X-H3-Key":"key","X-H3-Base":"https://example.com"})
+                self.assertEqual(response.status_code,200)
             mock.assert_awaited_once()
             self.assertTrue(mock.call_args.args[1].endswith("/v2/video_generation"))
+            sent=mock.call_args.kwargs["json"]
+            self.assertEqual(response.json()["task_id"],"abc123")
+            self.assertEqual(preview.json()["request"],sent)
+            self.assertEqual(response.json()["request"],sent)
+            self.assertEqual(sent["content"],[{"type":"text","text":prompt},
+                                              {"type":"image_url","image_url":{"url":c},"role":"first_frame"}])
+            self.assertNotIn(a,json.dumps(sent))
+            self.assertNotIn(b,json.dumps(sent))
 
     def test_loop_and_mux(self):
         import tempfile

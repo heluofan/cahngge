@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Header, UploadFile, File, Form
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, StrictInt, SecretStr
+from pydantic import BaseModel, Field, StrictInt, SecretStr, ConfigDict
 
 router = APIRouter(prefix="/local/video")
 MODEL = "MiniMax-H3"
@@ -45,11 +45,12 @@ class OptimizePrompt(Prompt):
 
 
 class Generation(Prompt):
+    model_config = ConfigDict(extra="forbid")
     duration: StrictInt = Field(default=4, ge=4, le=4)
     ratio: Literal["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
     resolution: Literal["768P", "2K"] = "768P"
-    images: list[str] = Field(min_length=1, max_length=2)
-    layout_mode: Literal["references", "first_frame"] = "references"
+    images: list[str] = Field(min_length=1, max_length=1)
+    layout_mode: Literal["first_frame"] = "first_frame"
 
 
 class ModelSettings(BaseModel):
@@ -204,49 +205,35 @@ def task_path(task_id: str) -> Path:
 
 
 def h3_payload(req: Generation) -> dict:
+    # The single visible editor is the sole source of the upstream prompt.
+    # Validate whitespace without trimming or otherwise rewriting the content.
     if not req.prompt.strip():
         raise HTTPException(400, "请填写视频描述")
-    # Reference order is explicit; the user prompt alone specifies layout/actions.
-    prompt = "参考图1是动漫人物，参考图2是背景。画面必须完整铺满指定画幅，四边均为实际画面，不得出现上下或左右黑边、边框、留白、画中画或模拟播放器界面。严格按照以下提示词生成：\n" + req.prompt
-    if req.layout_mode == "first_frame":
-        if len(req.images) != 1:
-            raise HTTPException(400, "首帧模式只接收一张已合成的构图图")
-        prompt = (
-            "严格要求根据输入的这一张完整图片作为视频头帧生成视频。"
-            "这不是灵感图，而是唯一且必须严格遵守的构图基准，第一帧必须与输入图一致。"
-            "只让人物自然张嘴闭嘴唱歌，身体位置不要动，身体只做非常轻微的原地摆动。"
-            "严格按照要求做，不允许任何自作主张、自作聪明，除此以外不要有任何改动。"
-            "从第一帧到最后一帧，人物在画面中的位置、大小、身体比例、五官、发型、服装、朝向、画风必须保持一致；"
-            "固定脚底位置和人物中心，不得移动人物、放大缩小人物、改变景别或裁切身体。"
-            "背景的每个物体、位置、色彩、清晰度、光照和构图保持静止，不得重绘、模糊、变暗或添加任何物体。"
-            "镜头完全固定，禁止推拉、变焦、平移、旋转、切镜、重新构图、裁切、补边、黑边、留白、字幕和特效。"
-            f"整个视频必须保持输入首帧的{req.ratio}画幅，完整铺满画面。"
-            "仅允许嘴部开合与身体极轻微原地摆动，其他一切保持原样。"
-            "以下补充描述仅用于细化上述允许的动作；若有冲突，以上约束优先：\n"
-            + req.prompt
-            + "\n再次强调：严格以输入图为头帧，只让人物张嘴闭嘴唱歌和身体稍微摆动，身体位置不要动，除此之外不要有任何改动。"
-        )
-    elif len(req.images) != 2:
-        raise HTTPException(400, "普通参考图模式需要人物图和背景图")
-    content = [{"type": "text", "text": prompt}]
-    for uri in req.images:
-        match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
-        if not match:
-            raise HTTPException(400, "参考图仅支持 JPG / PNG / WEBP")
-        if len(match[2]) > 40 * 1024 * 1024:
-            raise HTTPException(400, "参考图超过 30 MB")
-        try:
-            raw = base64.b64decode(match[2], validate=True)
-        except (ValueError, binascii.Error):
-            raise HTTPException(400, "参考图编码错误")
-        if not raw or len(raw) > 30 * 1024 * 1024:
-            raise HTTPException(400, "参考图大小无效")
-        content.append({"type": "image_url", "image_url": {"url": uri},
-                        "role": "first_frame" if req.layout_mode == "first_frame" else "reference_image"})
-    # H3 只出画面，不生成音频；generate_audio 不是官方字段，部分网关会因
-    # 未列入白名单而返回 "Unlisted generation fields"，因此不要发给上游。
-    payload = {"model": MODEL, "content": content, "duration": req.duration,
-               "ratio": "adaptive" if req.layout_mode == "first_frame" else req.ratio, "resolution": req.resolution}
+    if req.layout_mode != "first_frame" or len(req.images) != 1:
+        raise HTTPException(400, "只允许提交一张选中的完整构图首帧")
+    uri = req.images[0]
+    match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
+    if not match:
+        raise HTTPException(400, "参考图仅支持 JPG / PNG / WEBP")
+    if len(match[2]) > 40 * 1024 * 1024:
+        raise HTTPException(400, "参考图超过 30 MB")
+    try:
+        raw = base64.b64decode(match[2], validate=True)
+    except (ValueError, binascii.Error):
+        raise HTTPException(400, "参考图编码错误")
+    if not raw or len(raw) > 30 * 1024 * 1024:
+        raise HTTPException(400, "参考图大小无效")
+    # No hidden prompt, optimizer, second reference, or gateway-specific field.
+    payload = {
+        "model": MODEL,
+        "content": [
+            {"type": "text", "text": req.prompt},
+            {"type": "image_url", "image_url": {"url": uri}, "role": "first_frame"},
+        ],
+        "duration": req.duration,
+        "ratio": "adaptive",
+        "resolution": req.resolution,
+    }
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 63 * 1024 * 1024:
         raise HTTPException(400, "参考图编码后请求过大，请缩小图片")
     return payload
@@ -365,16 +352,24 @@ async def optimize(req: OptimizePrompt, x_text_key: Annotated[str | None, Header
     return {"prompt": result.strip()}
 
 
+@router.post("/preview-request")
+def preview_request(req: Generation):
+    # Same payload builder as the paid path; never contacts any upstream API.
+    return JSONResponse({"request": h3_payload(req)}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/generate")
 async def generate(req: Generation, x_h3_key: Annotated[str | None, Header()] = None,
                    x_h3_base: Annotated[str | None, Header()] = None):
+    payload = h3_payload(req)
     endpoint = x_h3_base or read_settings()["h3_base"]
     key = resolve_model_key("h3", x_h3_key, endpoint)
     data = await upstream("POST", api_base(endpoint, H3, "h3") + "/video_generation",
-                          headers={"Authorization": "Bearer " + key}, json=h3_payload(req))
+                          headers={"Authorization": "Bearer " + key}, json=payload)
     task_id = str(data.get("task_id") or "")
     task_path(task_id)
-    return {"task_id": task_id}
+    # Echo the actual body used above (no Authorization header or keys).
+    return JSONResponse({"task_id": task_id, "request": payload}, headers={"Cache-Control": "no-store"})
 
 
 async def save_video(url: str, destination: Path):
