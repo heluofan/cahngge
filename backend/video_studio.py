@@ -11,7 +11,7 @@ import subprocess
 import shutil
 import threading
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Annotated
 from urllib.parse import urlsplit
 
 import httpx
@@ -36,13 +36,16 @@ class Prompt(BaseModel):
     prompt: str = Field(min_length=1, max_length=6000)
 
 
+class OptimizePrompt(Prompt):
+    model: str = Field(default=TEXT_MODEL, min_length=1, max_length=200)
+
+
 class Generation(Prompt):
     duration: StrictInt = Field(default=4, ge=4, le=4)
     ratio: Literal["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"] = "9:16"
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=2, max_length=2)
     generate_audio: Literal[False] = False
-    position: Literal["left-bottom", "center-left-bottom", "center-bottom", "right-bottom", "center"] = "center-left-bottom"
 
 
 class Publish(BaseModel):
@@ -61,6 +64,26 @@ def secret(value: str | None, env: str) -> str:
     return key
 
 
+def api_base(value: str | None, default: str, kind: str) -> str:
+    """Accept user-selected native H3 V2 or OpenAI text API bases."""
+    url = (value or default).strip().rstrip("/")
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError()
+        _ = parsed.port
+    except ValueError:
+        raise HTTPException(400, "请输入有效的 HTTP(S) API 地址，不含账号、查询参数或片段")
+    if kind == "h3":
+        for suffix in ("/v2/video_generation", "/v2"):
+            if url.endswith(suffix):
+                return url[:-len(suffix)] + "/v2"
+        return url + "/v2"
+    if url.endswith("/chat/completions"):
+        return url[:-len("/chat/completions")]
+    return url
+
+
 def task_path(task_id: str) -> Path:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
         raise HTTPException(400, "无效的任务 ID")
@@ -70,19 +93,8 @@ def task_path(task_id: str) -> Path:
 def h3_payload(req: Generation) -> dict:
     if not req.prompt.strip():
         raise HTTPException(400, "请填写视频描述")
-    positions = {"left-bottom": "左下角，人物中心约在画幅横向20%、纵向75%",
-                 "center-left-bottom": "中左下角，人物中心约在横向35%、纵向75%",
-                 "center-bottom": "正中下方，人物中心约在横向50%、纵向75%",
-                 "right-bottom": "右下角，人物中心约在横向80%、纵向75%",
-                 "center": "画面中央，人物中心约在横向50%、纵向50%"}
-    prompt = (
-        "参考图1只提供动漫人物身份、服装与画风；参考图2只提供背景和环境。"
-        "保持第二张图的背景固定，不切镜、不推拉、不摇镜、不闪烁；只让第一张图的人物运动。"
-        f"人物放在{positions[req.position]}，保留完整头部和上身。"
-        "人物像在唱歌一样轻柔左右摇晃，自然地张嘴闭嘴、眨眼，动作幅度小，姿态平稳，"
-        "适合截取一秒再倒放组成约两秒的往返循环。不要字幕、水印或其他人物。"
-        "补充描述：" + req.prompt
-    )
+    # Reference order is explicit; the user prompt alone specifies layout/actions.
+    prompt = "参考图1是动漫人物，参考图2是背景。严格按照以下提示词生成：\n" + req.prompt
     content = [{"type": "text", "text": prompt}]
     for uri in req.images:
         match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
@@ -131,18 +143,20 @@ def douyin_data(data: dict) -> dict:
 @router.get("/config")
 def config():
     return {"video_model": MODEL, "text_model": TEXT_MODEL,
+            "h3_base": H3, "text_base": TEXT_BASE,
             "h3_configured": bool(os.getenv("H3_API_KEY")),
             "text_configured": bool(os.getenv("VIDEO_TEXT_API_KEY")),
             "douyin_configured": bool(os.getenv("DOUYIN_ACCESS_TOKEN"))}
 
 
 @router.post("/optimize")
-async def optimize(req: Prompt, x_text_key: str | None = Header(None)):
+async def optimize(req: OptimizePrompt, x_text_key: Annotated[str | None, Header()] = None,
+                   x_text_base: Annotated[str | None, Header()] = None):
     key = secret(x_text_key, "VIDEO_TEXT_API_KEY")
-    data = await upstream("POST", TEXT_BASE + "/chat/completions",
+    data = await upstream("POST", api_base(x_text_base, TEXT_BASE, "text") + "/chat/completions",
         headers={"Authorization": "Bearer " + key},
-        json={"model": TEXT_MODEL, "messages": [
-            {"role": "system", "content": "你是短视频导演。只输出优化后的中文视频生成描述，保留用户角色和主题，明确主体动作、镜头、光线、场景和声音，适合4至15秒。不要添加无关角色或改变用户意图，不要输出解释。"},
+        json={"model": req.model, "messages": [
+            {"role": "system", "content": "你是短视频导演。只输出优化后的中文视频描述。必须保留用户指定的人物位置、尺寸、两张参考图的用途、背景、动作和镜头约束，不得改变布局或增加无关人物。适合4秒静音循环动画，不要输出解释。"},
             {"role": "user", "content": req.prompt}], "stream": False})
     try:
         result = data["choices"][0]["message"]["content"]
@@ -154,9 +168,10 @@ async def optimize(req: Prompt, x_text_key: str | None = Header(None)):
 
 
 @router.post("/generate")
-async def generate(req: Generation, x_h3_key: str | None = Header(None)):
+async def generate(req: Generation, x_h3_key: Annotated[str | None, Header()] = None,
+                   x_h3_base: Annotated[str | None, Header()] = None):
     key = secret(x_h3_key, "H3_API_KEY")
-    data = await upstream("POST", H3 + "/v2/video_generation",
+    data = await upstream("POST", api_base(x_h3_base, H3, "h3") + "/video_generation",
                           headers={"Authorization": "Bearer " + key}, json=h3_payload(req))
     task_id = str(data.get("task_id") or "")
     task_path(task_id)
@@ -196,10 +211,11 @@ async def save_video(url: str, destination: Path):
 
 
 @router.get("/tasks/{task_id}")
-async def status(task_id: str, x_h3_key: str | None = Header(None)):
+async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
+                 x_h3_base: Annotated[str | None, Header()] = None):
     path = task_path(task_id)
     key = secret(x_h3_key, "H3_API_KEY")
-    data = await upstream("GET", H3 + "/v2/query/video_generation/" + task_id,
+    data = await upstream("GET", api_base(x_h3_base, H3, "h3") + "/query/video_generation/" + task_id,
                           headers={"Authorization": "Bearer " + key})
     task = data.get("task") or {}
     if task.get("model") != MODEL:

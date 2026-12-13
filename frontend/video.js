@@ -1,12 +1,14 @@
+(()=>{
 "use strict";
 const $ = id => document.getElementById(id);
 let task = "", ready = false, generation = 0, busy = false;
 let songFromCover = null, sourceReady = false, rendering = false;
 const base = "/local/video";
-async function call(path, {method="GET", body, header, key} = {}) {
+async function call(path, {method="GET", body, header, key, apiBase} = {}) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (header && key) headers[header] = key;
+  if (apiBase) headers[header === "X-H3-Key" ? "X-H3-Base" : "X-Text-Base"] = apiBase;
   const response = await fetch(base + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data));
@@ -14,7 +16,7 @@ async function call(path, {method="GET", body, header, key} = {}) {
 }
 const status = message => { $("status").textContent = message; };
 const publishStatus = message => { $("publishStatus").textContent = message; };
-const h3 = () => ({header:"X-H3-Key", key:$("h3key").value});
+const h3 = () => ({header:"X-H3-Key", key:$("h3key").value.trim(), apiBase:$("h3Base").value.trim()});
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 function resetPreview() {
   ready = false; sourceReady = false; $("render").disabled = true;
@@ -43,35 +45,17 @@ for (const id of ["character","background"]) {
     if (file) { url = URL.createObjectURL(file); img.src = url; }
   };
 }
-function openCoverDB() {
-  return new Promise((resolve,reject)=>{
-    const request = indexedDB.open("cahngge-cover-transfer",1);
-    request.onupgradeneeded = ()=>request.result.createObjectStore("audio");
-    request.onsuccess=()=>resolve(request.result);
-    request.onerror=()=>reject(request.error);
-  });
-}
-async function restoreCover() {
-  if (new URLSearchParams(location.search).get("cover")!=="1") return;
-  const db = await openCoverDB();
-  try {
-    const blob = await new Promise((resolve,reject)=>{
-      const tx=db.transaction("audio","readwrite"), store=tx.objectStore("audio"), req=store.get("latest");
-      let value; req.onsuccess=()=>{value=req.result;store.delete("latest");};
-      tx.oncomplete=()=>resolve(value);tx.onerror=()=>reject(tx.error);
-    });
-    if (blob instanceof Blob) {
-      songFromCover=blob;
-      $("songInfo").textContent="已带入刚刚生成的翻唱音频。";
-    }
-  } finally { db.close(); }
-}
+window.addEventListener("cahngge:cover-ready", event => {
+  if (!(event.detail instanceof Blob)) return;
+  songFromCover = event.detail;
+  $("song").value = "";
+  $("songInfo").textContent = "已自动带入主页面刚生成的翻唱音频。";
+});
 $("song").onchange=()=>{songFromCover=null;$("songInfo").textContent=$("song").files[0]?.name || "请选择歌曲";};
-restoreCover().catch(e=>$("songInfo").textContent="无法带入音频，请手动上传翻唱成品。");
 async function optimize() {
   const prompt = $("prompt").value;
   if (!prompt.trim()) throw new Error("请先填写原始描述");
-  const result = await call("/optimize", {method:"POST", body:{prompt}, header:"X-Text-Key", key:$("textKey").value});
+  const result = await call("/optimize", {method:"POST", body:{prompt,model:$("textModel").value.trim()}, header:"X-Text-Key", key:$("textKey").value.trim(),apiBase:$("textBase").value.trim()});
   if ($("prompt").value !== prompt) throw new Error("原始描述已改变，请重新优化");
   $("optimized").value = result.prompt;
   return result.prompt;
@@ -90,9 +74,9 @@ function readImage(file) {
     reader.readAsDataURL(file);
   });
 }
-async function poll(id, run) {
+async function poll(id, run, connection) {
   for (let i=0; i<240 && run===generation; i++) {
-    const result = await call("/tasks/" + encodeURIComponent(id), h3());
+    const result = await call("/tasks/" + encodeURIComponent(id), connection);
     if (run!==generation) return;
     status("任务 " + id + " · " + result.status);
     if (result.ready) {
@@ -119,13 +103,14 @@ $("generate").onclick = async () => {
   if (!raw.trim()) return status("请填写视频描述");
   setBusy(true); resetPreview(); const run = ++generation;
   try {
+    const connection = h3();
     let prompt = raw;
     if ($("useOptimize").checked) prompt = $("optimized").value.trim() || await optimize();
     status("正在提交 MiniMax-H3…");
-    const result = await call("/generate",{method:"POST",...h3(),body:{prompt,duration,ratio:$("ratio").value,resolution:$("resolution").value,generate_audio:false,position:$("position").value,images:await Promise.all(files.map(readImage))}});
+    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio:$("ratio").value,resolution:$("resolution").value,generate_audio:false,images:await Promise.all(files.map(readImage))}});
     task = result.task_id; $("taskId").value = task;
     sessionStorage.setItem("cahngge.h3.task",task);
-    await poll(task,run);
+    await poll(task,run,connection);
   } catch(e) { status(e.message + (task ? "；可查询已有任务。" : "")); }
   finally { setBusy(false); }
 };
@@ -134,7 +119,7 @@ $("resume").onclick = async () => {
   const id = $("taskId").value.trim();
   if (!id) return status("请输入任务 ID");
   setBusy(true); resetPreview(); task=id; const run=++generation;
-  try { sessionStorage.setItem("cahngge.h3.task",task); await poll(task,run); }
+  try { sessionStorage.setItem("cahngge.h3.task",task); await poll(task,run,h3()); }
   catch(e) { status(e.message); }
   finally { setBusy(false); }
 };
@@ -181,4 +166,6 @@ $("publish").onclick = async () => {
   } finally { $("generate").disabled=false; $("resume").disabled=false; }
 };
 $("taskId").value = sessionStorage.getItem("cahngge.h3.task") || "";
-call("/config").then(c=>{$("textModel").value=c.text_model;}).catch(e=>status(e.message));
+call("/config").then(c=>{if (!$("textModel").matches(":focus")) $("textModel").value=c.text_model; if (!$("h3Base").matches(":focus")) $("h3Base").value=c.h3_base; if (!$("textBase").matches(":focus")) $("textBase").value=c.text_base;}).catch(e=>status(e.message));
+
+})();

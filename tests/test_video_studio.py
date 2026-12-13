@@ -8,7 +8,7 @@ IMAGE = "data:image/png;base64,aGVsbG8="
 
 class VideoTests(unittest.IsolatedAsyncioTestCase):
     def test_strict_h3_payload(self):
-        p = v.h3_payload(v.Generation(prompt="原始描述", images=[IMAGE, IMAGE]))
+        p = v.h3_payload(v.Generation(prompt="人物位于中左下角，原始描述", images=[IMAGE, IMAGE]))
         self.assertEqual(p["model"], "MiniMax-H3")
         self.assertEqual(p["duration"], 4)
         self.assertIn("原始描述", p["content"][0]["text"])
@@ -16,6 +16,19 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(p["generate_audio"])
         self.assertEqual(p["content"][1]["role"], "reference_image")
         self.assertEqual(p["ratio"], "9:16")
+
+    def test_user_api_base(self):
+        self.assertEqual(v.api_base("https://example.com/gateway/v2/video_generation", "", "h3"),
+                         "https://example.com/gateway/v2")
+        self.assertEqual(v.api_base("https://example.com", "", "h3"), "https://example.com/v2")
+        self.assertEqual(v.api_base("https://example.com/v1/chat/completions", "", "text"), "https://example.com/v1")
+        with self.assertRaises(HTTPException):
+            v.api_base("file:///tmp/private", "", "h3")
+
+    def test_prompt_controls_position_without_override(self):
+        p = v.h3_payload(v.Generation(prompt="人物在右上角", images=[IMAGE, IMAGE]))
+        self.assertIn("人物在右上角", p["content"][0]["text"])
+        self.assertNotIn("中左下角", p["content"][0]["text"])
 
     def test_invalid_duration_and_images(self):
         for value in [2, 3, 5, 16, 4.5, "4"]:
