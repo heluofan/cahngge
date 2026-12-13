@@ -224,7 +224,7 @@ ssh -p 11079 heluofan@112.27.96.69
 
 ## AI 视频 / 抖音发布（本机独立页面）
 
-更新本机仓库后重新运行原来的本机启动脚本，点击首页「AI 视频 / 抖音」。不需要 SSH、GPU、服务器重新安装。视频模型在后端固定为 MiniMax-H3，走官方 V2 API；只使用参考图模式（1–9 张），4–15 秒、默认 15 秒、9:16、768P，可选 2K。成品由本机下载、预览并保存到用户目录 .cahngge/videos。保留任务 ID 可重新查询（官方查询窗口为 7 天）。
+更新本机仓库后重新运行原来的本机启动脚本，点击首页「AI 视频 / 抖音」。不需要 SSH、GPU、服务器重新安装。视频模型在后端固定为 MiniMax-H3，走官方 V2 API；只接收两张图（人物、背景），固定生成静音4秒素材（H3最短），9:16、768P，可选 2K。成品由本机下载、预览并保存到用户目录 .cahngge/videos。保留任务 ID 可重新查询（官方查询窗口为 7 天）。
 
 H3 Key 和文本 Key 可填入页面，或者在启动前设置环境变量 H3_API_KEY、VIDEO_TEXT_API_KEY。H3_API_BASE 默认 https://api.minimax.io；VIDEO_TEXT_BASE 默认 https://api.minimax.io/v1；VIDEO_TEXT_MODEL 默认 MiniMax-M3，可通过环境变量改成你已有的单个 OpenAI 兼容文本模型。关闭优化时原描述直接进入 H3，不请求文本模型。文本模型和 H3 API 的计费独立。
 
@@ -237,3 +237,7 @@ H3 Key 和文本 Key 可填入页面，或者在启动前设置环境变量 H3_A
 - https://developer.open-douyin.com/docs/resource/zh-CN/dop/develop/openapi/video-management/douyin/create-video/video-create
 
 原翻唱页不再要求额外勾选两次素材授权；操作按钮附近保留明确的权利提示，点击保存或生成代表用户确认，后端校验未移除。首次部署社区权重的许可确认仍保留。请标注 AI 生成作品，并只使用拥有必要权利的素材。
+
+### 循环翻唱 MV
+
+从翻唱结果点击「用此翻唱制作循环 MV」即可通过本机 IndexedDB 一次性带入音频，也可在视频页手动上传。分别选人物图和背景图、位置（默认中左下角），生成一次 H3 4 秒静音素材。选择截取起点 0–2.5 秒，本机 FFmpeg 取 31 帧正放和 29 帧倒放（30 fps），形成 2 秒往返循环，去除端点重复帧。循环视频直接复制 H.264 流并与完整歌曲 AAC 合成，匹配歌曲时长，支持最长15分钟；整首 MV 才可发布抖音。角色位置由提示词引导而非精确像素合成，循环的动作自然度、嘴型与歌词对应不保证。可以调整起点重新合成，无需再次调用 H3。Windows 启动脚本会安装 imageio-ffmpeg 自带的 FFmpeg；也可设置 CAHNGGE_FFMPEG 指定已安装的二进制。

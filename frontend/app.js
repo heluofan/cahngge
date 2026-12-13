@@ -885,6 +885,14 @@ async function renderJob(job) {
     const audioResponse = await apiFetch(job.download_url);
     if (!audioResponse.ok) throw new Error("成品下载失败，请检查服务器连接。");
     const audioBlob = await audioResponse.blob();
+    $("makeMVBtn").disabled = false;
+    $("makeMVBtn").onclick = async () => {
+      try {
+        const db = await new Promise((resolve,reject)=>{const r=indexedDB.open("cahngge-cover-transfer",1);r.onupgradeneeded=()=>r.result.createObjectStore("audio");r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+        try { await new Promise((resolve,reject)=>{const tx=db.transaction("audio","readwrite");tx.objectStore("audio").put(audioBlob,"latest");tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);}); } finally { db.close(); }
+        location.href="./video.html?cover=1";
+      } catch(e) { alert("无法传递翻唱音频，请先下载再上传："+e.message); }
+    };
     if (resultObjectUrl) URL.revokeObjectURL(resultObjectUrl);
     resultObjectUrl = URL.createObjectURL(audioBlob);
     $("resultAudio").src = resultObjectUrl;

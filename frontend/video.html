@@ -4,7 +4,7 @@
 <title>AI 视频创作 · VoiceLab</title><link rel="stylesheet" href="./video.css"></head>
 <body><main>
 <header><a href="./">← 返回翻唱工作台</a><span>VOICE LAB / VIDEO</span></header>
-<h1>AI 视频创作</h1><p class="muted">MiniMax-H3 · 参考图生成 · 抖音发布 · 本机控制，无需连接 GPU</p>
+<h1>动漫翻唱 MV · 循环动画</h1><p class="muted">两张图 → H3 4秒素材 → 2秒往返循环 → 整首歌曲 → 抖音</p>
 <section><h2>01 / 模型设置</h2>
 <div class="grid"><label>视频模型（固定）<input value="MiniMax-H3" readonly></label>
 <label>H3 API Key<input id="h3key" type="password" autocomplete="off" placeholder="填写或使用本机环境变量"></label>
@@ -12,18 +12,18 @@
 <label>文本 API Key<input id="textKey" type="password" autocomplete="off" placeholder="仅优化时使用"></label></div>
 <p class="muted">密钥不写入浏览器存储，不上传 GitHub。文本模型可通过启动环境变量配置为一个 OpenAI 兼容模型。</p></section>
 <section><h2>02 / 参考图和视频描述</h2>
-<label>参考图片（1–9 张，JPG / PNG / WEBP）<input id="images" type="file" multiple accept="image/jpeg,image/png,image/webp"></label><div id="thumbs" class="thumbs"></div>
-<label>原始描述<textarea id="prompt" rows="5" maxlength="6000" placeholder="参考图中的角色……"></textarea></label>
+<div class="grid"><label>图1 · 动漫人物<input id="character" type="file" accept="image/jpeg,image/png,image/webp"><img id="characterPreview" class="refpreview" hidden></label><label>图2 · 背景<input id="background" type="file" accept="image/jpeg,image/png,image/webp"><img id="backgroundPreview" class="refpreview" hidden></label></div><label>人物位置<select id="position"><option value="center-left-bottom">中左下角（默认）</option><option value="left-bottom">左下角</option><option value="center-bottom">正中下方</option><option value="right-bottom">右下角</option><option value="center">画面中央</option></select></label>
+<label>原始描述<textarea id="prompt" rows="5" maxlength="6000" placeholder="例如：轻轻摇头、自然张嘴闭嘴">人物轻轻左右摇晃，自然张嘴闭嘴，像在唱歌。</textarea></label>
 <label class="check"><input id="useOptimize" type="checkbox">使用文本模型优化描述</label>
 <div id="optPanel" hidden><button id="optimize" class="secondary">优化描述</button><label>优化后的描述（可编辑）<textarea id="optimized" rows="5" maxlength="6000"></textarea></label></div>
-<div class="grid"><label>时长（秒，4–15）<input id="duration" type="number" min="4" max="15" step="1" value="15"></label>
+<div class="grid"><label>H3生成时长（最短）<input id="duration" value="4 秒" readonly></label>
 <label>比例<select id="ratio"><option>9:16</option><option>16:9</option><option>1:1</option><option>3:4</option><option>4:3</option><option>21:9</option></select></label>
 <label>分辨率<select id="resolution"><option>768P</option><option>2K</option></select></label></div>
-<label class="check"><input type="checkbox" id="audio" checked>生成原生音频</label>
+<p class="muted">H3 不生成声音；最终使用你自己的完整翻唱音频。只调用一次 H3。</p>
 <p class="muted">请使用有权使用的素材。点击生成会调用付费 H3 接口；未开启优化时不会请求文本模型。</p>
 <button id="generate">生成视频</button><div class="resume"><label>已有任务 ID<input id="taskId" placeholder="可恢复此前生成任务"></label><button id="resume" class="secondary">查询 / 恢复</button></div>
 <p id="status" role="status" aria-live="polite"></p></section>
-<section><h2>03 / 成品预览</h2><video id="preview" controls playsinline hidden></video><a id="download" download hidden>下载 MP4</a></section>
+<section><h2>03 / 合成整首歌</h2><label>完整翻唱音频<input id="song" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg"></label><p id="songInfo" class="muted">可从翻唱成品页一键带入，也可手动上传。</p><label>循环截取起点（秒）<input id="start" type="number" min="0" max="2.5" step="0.1" value="0"></label><p class="muted">从4秒素材取约1秒，正放＋倒放形成2秒无跳切往返动画；不保证动作完全自然。可调整截取起点，无需再次调用 H3。</p><video id="preview" controls playsinline hidden></video><button id="render" disabled>循环并合成整首歌曲</button><p id="renderStatus" role="status"></p><h3>2秒循环预览</h3><video id="loopPreview" controls loop muted playsinline hidden></video><h3>完整歌曲 MV</h3><video id="mvPreview" controls playsinline hidden></video><a id="download" download hidden>下载整首歌曲 MP4</a></section>
 <section><h2>04 / 抖音发布</h2><p class="muted">首次请在抖音开放平台申请代发权限并授权账户；本工具不会收集抖音密码或 Cookie。发布后平台可能需要审核。</p>
 <div class="grid"><label>抖音 Open ID<input id="openId" autocomplete="off"></label><label>抖音 Access Token<input id="douyinToken" type="password" autocomplete="off" placeholder="OAuth 授权后取得"></label></div>
 <label>作品标题 / 描述<textarea id="caption" rows="3" maxlength="1000" placeholder="填写作品标题和描述"></textarea></label>

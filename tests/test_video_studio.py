@@ -8,28 +8,44 @@ IMAGE = "data:image/png;base64,aGVsbG8="
 
 class VideoTests(unittest.IsolatedAsyncioTestCase):
     def test_strict_h3_payload(self):
-        p = v.h3_payload(v.Generation(prompt="原始描述", images=[IMAGE]))
+        p = v.h3_payload(v.Generation(prompt="原始描述", images=[IMAGE, IMAGE]))
         self.assertEqual(p["model"], "MiniMax-H3")
-        self.assertEqual(p["duration"], 15)
-        self.assertEqual(p["content"][0]["text"], "原始描述")
+        self.assertEqual(p["duration"], 4)
+        self.assertIn("原始描述", p["content"][0]["text"])
+        self.assertIn("中左下角", p["content"][0]["text"])
+        self.assertFalse(p["generate_audio"])
         self.assertEqual(p["content"][1]["role"], "reference_image")
         self.assertEqual(p["ratio"], "9:16")
 
     def test_invalid_duration_and_images(self):
-        for value in [3, 16, 15.5, "15"]:
+        for value in [2, 3, 5, 16, 4.5, "4"]:
             with self.assertRaises(ValidationError):
-                v.Generation(prompt="test", images=[IMAGE], duration=value)
+                v.Generation(prompt="test", images=[IMAGE, IMAGE], duration=value)
         with self.assertRaises(ValidationError):
             v.Generation(prompt="test", images=[])
         with self.assertRaises(HTTPException):
-            v.h3_payload(v.Generation(prompt="test", images=["https://example.com/a.png"]))
+            v.h3_payload(v.Generation(prompt="test", images=["https://example.com/a.png", IMAGE]))
 
     async def test_generation_only_calls_h3(self):
         with patch.object(v, "upstream", new=AsyncMock(return_value={"task_id":"abc123"})) as mock:
-            result = await v.generate(v.Generation(prompt="原始描述", images=[IMAGE]), "key")
+            result = await v.generate(v.Generation(prompt="原始描述", images=[IMAGE, IMAGE]), "key")
             self.assertEqual(result["task_id"], "abc123")
             mock.assert_awaited_once()
             self.assertTrue(mock.call_args.args[1].endswith("/v2/video_generation"))
+
+    def test_loop_and_mux(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "sample.mp4"
+            loop = root / "loop.mp4"
+            v.run_ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=128x128:rate=30",
+                          "-t", "4", "-c:v", "libx264", str(source)])
+            v.make_loop(source, loop, 0)
+            raw = root / "frames.raw"
+            v.run_ffmpeg(["-i", str(loop), "-f", "rawvideo", "-pix_fmt", "gray", str(raw)])
+            self.assertEqual(raw.stat().st_size, 60 * 128 * 128)
 
     def test_douyin_errors(self):
         with self.assertRaises(HTTPException):

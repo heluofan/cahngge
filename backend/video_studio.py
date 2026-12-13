@@ -7,12 +7,15 @@ import json
 import os
 import re
 import tempfile
+import subprocess
+import shutil
+import threading
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import APIRouter, HTTPException, Header
+from fastapi import APIRouter, HTTPException, Header, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StrictInt
 
@@ -24,6 +27,9 @@ TEXT_MODEL = os.getenv("VIDEO_TEXT_MODEL", "MiniMax-M3")
 DOUYIN = "https://open.douyin.com/api/douyin/v1/video"
 STORE = Path(os.getenv("CAHNGGE_VIDEO_DIR", str(Path.home() / ".cahngge" / "videos")))
 MAX_VIDEO = 128 * 1024 * 1024
+MAX_AUDIO = 250 * 1024 * 1024
+MAX_MV = 512 * 1024 * 1024
+RENDER_LOCK = threading.Lock()
 
 
 class Prompt(BaseModel):
@@ -31,11 +37,12 @@ class Prompt(BaseModel):
 
 
 class Generation(Prompt):
-    duration: StrictInt = Field(default=15, ge=4, le=15)
+    duration: StrictInt = Field(default=4, ge=4, le=4)
     ratio: Literal["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"] = "9:16"
     resolution: Literal["768P", "2K"] = "768P"
-    images: list[str] = Field(min_length=1, max_length=9)
-    generate_audio: bool = True
+    images: list[str] = Field(min_length=2, max_length=2)
+    generate_audio: Literal[False] = False
+    position: Literal["left-bottom", "center-left-bottom", "center-bottom", "right-bottom", "center"] = "center-left-bottom"
 
 
 class Publish(BaseModel):
@@ -63,7 +70,20 @@ def task_path(task_id: str) -> Path:
 def h3_payload(req: Generation) -> dict:
     if not req.prompt.strip():
         raise HTTPException(400, "请填写视频描述")
-    content = [{"type": "text", "text": req.prompt}]
+    positions = {"left-bottom": "左下角，人物中心约在画幅横向20%、纵向75%",
+                 "center-left-bottom": "中左下角，人物中心约在横向35%、纵向75%",
+                 "center-bottom": "正中下方，人物中心约在横向50%、纵向75%",
+                 "right-bottom": "右下角，人物中心约在横向80%、纵向75%",
+                 "center": "画面中央，人物中心约在横向50%、纵向50%"}
+    prompt = (
+        "参考图1只提供动漫人物身份、服装与画风；参考图2只提供背景和环境。"
+        "保持第二张图的背景固定，不切镜、不推拉、不摇镜、不闪烁；只让第一张图的人物运动。"
+        f"人物放在{positions[req.position]}，保留完整头部和上身。"
+        "人物像在唱歌一样轻柔左右摇晃，自然地张嘴闭嘴、眨眼，动作幅度小，姿态平稳，"
+        "适合截取一秒再倒放组成约两秒的往返循环。不要字幕、水印或其他人物。"
+        "补充描述：" + req.prompt
+    )
+    content = [{"type": "text", "text": prompt}]
     for uri in req.images:
         match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
         if not match:
@@ -192,7 +212,7 @@ async def status(task_id: str, x_h3_key: str | None = Header(None)):
         await save_video(url, path)
     return {"task_id": task_id, "status": state, "duration": task.get("duration"),
             "error": task.get("error"), "ready": state == "succeeded" and path.is_file(),
-            "publish_state": publish_state(path)}
+            "publish_state": publish_state(mv_path(task_id)), "mv_ready": mv_path(task_id).is_file()}
 
 
 @router.get("/tasks/{task_id}/video")
@@ -200,6 +220,113 @@ def video(task_id: str):
     path = task_path(task_id)
     if not path.is_file():
         raise HTTPException(404, "视频还未下载完成")
+    return FileResponse(path, media_type="video/mp4")
+
+
+
+def ffmpeg_exe() -> str:
+    configured = os.getenv("CAHNGGE_FFMPEG", "").strip()
+    if configured:
+        return configured
+    installed = shutil.which("ffmpeg")
+    if installed:
+        return installed
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def run_ffmpeg(args: list[str], timeout: int = 600) -> None:
+    try:
+        result = subprocess.run([ffmpeg_exe(), "-hide_banner", "-loglevel", "error",
+                                 "-nostdin", "-y", *args],
+                                capture_output=True, timeout=timeout)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(500, "本机 FFmpeg 不可用或处理超时") from exc
+    if result.returncode:
+        raise HTTPException(422, "视频/音频处理失败：" +
+                            result.stderr.decode("utf-8", "replace")[-600:])
+
+
+def make_loop(source: Path, output: Path, start: float) -> None:
+    # 31 forward frames + 29 reversed interior frames = 60 frames at 30 fps.
+    # Excluding the two duplicated turning-point frames avoids a pause.
+    graph = ("[0:v]fps=30,trim=end_frame=31,setpts=PTS-STARTPTS,"
+             "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,split[f][r];"
+             "[r]reverse,trim=start_frame=1:end_frame=30,setpts=PTS-STARTPTS[b];"
+             "[f][b]concat=n=2:v=1:a=0[out]")
+    run_ffmpeg(["-ss", str(start), "-i", str(source), "-t", "2",
+                "-filter_complex", graph, "-map", "[out]", "-an",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "19",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)])
+
+
+def mv_path(task_id: str) -> Path:
+    return task_path(task_id).with_suffix(".mv.mp4")
+
+
+@router.post("/tasks/{task_id}/render")
+def render_mv(task_id: str, audio: UploadFile = File(...),
+              start: float = Form(0, ge=0, le=2.5)):
+    source = task_path(task_id)
+    final = mv_path(task_id)
+    if not source.is_file():
+        raise HTTPException(404, "请先生成 H3 动画")
+    if not RENDER_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "本机正在合成其他视频")
+    try:
+        if publish_state(final) != "new":
+            raise HTTPException(409, "已提交发布或发布结果不明，不能覆盖该作品")
+        with tempfile.TemporaryDirectory(dir=source.parent) as temp:
+            root = Path(temp)
+            input_audio = root / "song"
+            with input_audio.open("wb") as f:
+                total = 0
+                while chunk := audio.file.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_AUDIO:
+                        raise HTTPException(413, "歌曲超过250 MB")
+                    f.write(chunk)
+            if not total:
+                raise HTTPException(400, "请选择完整翻唱音频")
+            loop = root / "loop.mp4"
+            output = root / "mv.mp4"
+            make_loop(source, loop, start)
+            # Copy the already encoded H.264 loop; encode only song audio.
+            # Limit duration/size to bound local resource use; reject truncation.
+            run_ffmpeg(["-stream_loop", "-1", "-i", str(loop), "-i", str(input_audio),
+                        "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                        "-c:a", "aac", "-b:a", "192k", "-shortest", "-t", "901",
+                        "-fs", str(MAX_MV), "-movflags", "+faststart", str(output)])
+            if not output.is_file() or output.stat().st_size >= MAX_MV - 1024 * 1024:
+                raise HTTPException(413, "成品太大，请降低分辨率")
+            # Probe audio duration via FFmpeg's decoded PCM sample count.
+            # A cap of 900 seconds is the existing studio's song limit.
+            run_ffmpeg(["-i", str(input_audio), "-map", "0:a:0", "-t", "901",
+                        "-ac", "1", "-ar", "1000", "-f", "s16le", str(root / "duration.pcm")])
+            seconds = (root / "duration.pcm").stat().st_size / 2000
+            if seconds <= 0 or seconds > 900:
+                raise HTTPException(400, "歌曲时长必须在0–15分钟之间")
+            os.replace(loop, source.with_suffix(".loop.mp4"))
+            os.replace(output, final)
+        return {"ready": True, "duration": seconds, "loop_duration": 2}
+    finally:
+        audio.file.close()
+        RENDER_LOCK.release()
+
+
+@router.get("/tasks/{task_id}/loop")
+def loop_video(task_id: str):
+    path = task_path(task_id).with_suffix(".loop.mp4")
+    if not path.is_file():
+        raise HTTPException(404, "请先制作循环")
+    return FileResponse(path, media_type="video/mp4")
+
+
+@router.get("/tasks/{task_id}/mv")
+def full_video(task_id: str):
+    path = mv_path(task_id)
+    if not path.is_file():
+        raise HTTPException(404, "请先合成整首歌")
     return FileResponse(path, media_type="video/mp4")
 
 
@@ -213,9 +340,11 @@ def publish_state(path: Path) -> str:
 
 @router.post("/tasks/{task_id}/publish")
 async def publish(task_id: str, req: Publish, x_douyin_token: str | None = Header(None)):
-    path = task_path(task_id)
+    path = mv_path(task_id)
+    if RENDER_LOCK.locked():
+        raise HTTPException(409, "请等待本机合成完成")
     if not path.is_file():
-        raise HTTPException(404, "请先生成并预览视频")
+        raise HTTPException(404, "请先合成并预览完整歌曲 MV")
     key = secret(x_douyin_token, "DOUYIN_ACCESS_TOKEN")
     if not req.text.strip():
         raise HTTPException(400, "请填写作品描述")
