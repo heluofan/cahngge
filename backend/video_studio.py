@@ -60,6 +60,9 @@ class ModelSettings(BaseModel):
     text_key: SecretStr | None = None
     clear_h3_key: bool = False
     clear_text_key: bool = False
+    douyin_open_id: str | None = Field(default=None, max_length=256)
+    douyin_token: SecretStr | None = None
+    clear_douyin_token: bool = False
 
 
 class Publish(BaseModel):
@@ -99,7 +102,8 @@ def api_base(value: str | None, default: str, kind: str) -> str:
 
 
 def read_settings() -> dict:
-    defaults = {"h3_base": H3, "text_base": TEXT_BASE, "text_model": TEXT_MODEL}
+    defaults = {"h3_base": H3, "text_base": TEXT_BASE, "text_model": TEXT_MODEL,
+                "douyin_open_id": os.getenv("DOUYIN_OPEN_ID", "").strip()}
     with SETTINGS_LOCK:
         if not SETTINGS_PATH.exists():
             return defaults
@@ -108,7 +112,7 @@ def read_settings() -> dict:
             if not isinstance(saved, dict):
                 raise ValueError()
             for field in defaults:
-                if isinstance(saved.get(field), str) and saved[field].strip():
+                if isinstance(saved.get(field), str) and (field == "douyin_open_id" or saved[field].strip()):
                     defaults[field] = saved[field]
         except (OSError, ValueError):
             raise HTTPException(500, "无法读取本机视频配置，请检查 video-settings.json")
@@ -118,7 +122,7 @@ def read_settings() -> dict:
 def credential_account(kind: str, endpoint: str) -> str:
     # Bind credentials to the full normalized endpoint, never reuse them for
     # a newly typed gateway address.
-    canonical = api_base(endpoint, H3 if kind == "h3" else TEXT_BASE, kind)
+    canonical = endpoint.strip() if kind == "douyin" else api_base(endpoint, H3 if kind == "h3" else TEXT_BASE, kind)
     return kind + "-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -158,6 +162,21 @@ def resolve_model_key(kind: str, value: str | None, endpoint: str) -> str:
     if api_base(endpoint, default, kind) == api_base(default, default, kind):
         return secret(None, env)
     raise HTTPException(400, "当前 API 地址没有已保存的 Key，请填写一次。")
+
+
+def resolve_douyin_token(open_id: str, value: str | None = None) -> str:
+    account = open_id.strip()
+    if not account:
+        raise HTTPException(400, "请填写抖音 Open ID")
+    if value and value.strip():
+        return secret(value, "DOUYIN_ACCESS_TOKEN")
+    saved = credential_read("douyin", account)
+    if saved:
+        return secret(saved, "DOUYIN_ACCESS_TOKEN")
+    # Environment token is bound to an explicitly configured account only.
+    if account == os.getenv("DOUYIN_OPEN_ID", "").strip():
+        return secret(None, "DOUYIN_ACCESS_TOKEN")
+    raise HTTPException(400, "该抖音账号没有已保存的 Access Token，请填写一次")
 
 
 def write_settings(data: dict) -> None:
@@ -239,12 +258,15 @@ def public_settings() -> dict:
     def has_key(kind: str, endpoint: str, default: str, env: str) -> bool:
         return bool(credential_read(kind, endpoint) or (
             api_base(endpoint, default, kind) == api_base(default, default, kind) and os.getenv(env)))
+    douyin_id = saved["douyin_open_id"]
+    douyin_saved = bool(douyin_id and credential_read("douyin", douyin_id))
     return {"video_model": MODEL, **saved,
             "h3_configured": has_key("h3", saved["h3_base"], H3, "H3_API_KEY"),
             "text_configured": has_key("text", saved["text_base"], TEXT_BASE, "VIDEO_TEXT_API_KEY"),
             "h3_saved": bool(credential_read("h3", saved["h3_base"])),
             "text_saved": bool(credential_read("text", saved["text_base"])),
-            "douyin_configured": bool(os.getenv("DOUYIN_ACCESS_TOKEN"))}
+            "douyin_saved": douyin_saved,
+            "douyin_configured": bool(douyin_saved or (douyin_id and douyin_id == os.getenv("DOUYIN_OPEN_ID", "").strip() and os.getenv("DOUYIN_ACCESS_TOKEN")))}
 
 
 @router.get("/config")
@@ -273,10 +295,21 @@ def save_config(req: ModelSettings):
         if value or clear:
             changes.append((kind, endpoint, value, clear))
     with SETTINGS_LOCK:
+        douyin_id = (req.douyin_open_id if req.douyin_open_id is not None
+                     else read_settings()["douyin_open_id"]).strip()
+        token = req.douyin_token.get_secret_value().strip() if req.douyin_token else ""
+        if token or req.clear_douyin_token:
+            if not douyin_id:
+                raise HTTPException(400, "请先填写抖音 Open ID")
+            if token and ("\r" in token or "\n" in token or len(token) > 8192):
+                raise HTTPException(400, "抖音 Access Token 格式错误")
+            if token and req.clear_douyin_token:
+                raise HTTPException(400, "不能同时设置和清除抖音 Token")
+            changes.append(("douyin", douyin_id, token, req.clear_douyin_token))
         for args in changes:
             credential_update(*args)
         write_settings({"h3_base": h3_base, "text_base": text_base,
-                        "text_model": req.text_model.strip()})
+                        "text_model": req.text_model.strip(), "douyin_open_id": douyin_id})
         return JSONResponse(public_settings(), headers={"Cache-Control": "no-store"})
 
 
@@ -487,13 +520,13 @@ def publish_state(path: Path) -> str:
 
 
 @router.post("/tasks/{task_id}/publish")
-async def publish(task_id: str, req: Publish, x_douyin_token: str | None = Header(None)):
+async def publish(task_id: str, req: Publish, x_douyin_token: Annotated[str | None, Header()] = None):
     path = mv_path(task_id)
     if RENDER_LOCK.locked():
         raise HTTPException(409, "请等待本机合成完成")
     if not path.is_file():
         raise HTTPException(404, "请先合成并预览完整歌曲 MV")
-    key = secret(x_douyin_token, "DOUYIN_ACCESS_TOKEN")
+    key = resolve_douyin_token(req.open_id, x_douyin_token)
     if not req.text.strip():
         raise HTTPException(400, "请填写作品描述")
     result_path = path.with_suffix(".published.json")
@@ -506,7 +539,7 @@ async def publish(task_id: str, req: Publish, x_douyin_token: str | None = Heade
     except FileExistsError:
         raise HTTPException(409, "已有发布请求或结果不明，请在抖音核查，避免重复投稿")
     headers = {"access-token": key}
-    params = {"open_id": req.open_id}
+    params = {"open_id": req.open_id.strip()}
     creating = False
     try:
         with path.open("rb") as f:

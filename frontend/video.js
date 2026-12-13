@@ -19,12 +19,13 @@ const publishStatus = message => { $("publishStatus").textContent = message; };
 const h3 = () => ({header:"X-H3-Key", key:$("h3key").value.trim(), apiBase:$("h3Base").value.trim()});
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 let configLoaded = false, saveQueue = Promise.resolve(), savedConfig = null;
-const configFields = ["h3Base","h3key","textBase","textKey","textModel"];
-const configStatus = message => { $("videoConfigStatus").textContent = message; };
+const configFields = ["h3Base","h3key","textBase","textKey","textModel","openId","douyinToken"];
+const configStatus = message => { $("videoConfigStatus").textContent = message; $("douyinConfigStatus").textContent = message; };
 function snapshot() {
   return {h3_base:$("h3Base").value.trim(), text_base:$("textBase").value.trim(),
           text_model:$("textModel").value.trim(), h3_key:$("h3key").value.trim()||null,
-          text_key:$("textKey").value.trim()||null};
+          text_key:$("textKey").value.trim()||null, douyin_open_id:$("openId").value.trim(),
+          douyin_token:$("douyinToken").value.trim()||null};
 }
 function showSaved(c) {
   savedConfig=c;
@@ -32,11 +33,13 @@ function showSaved(c) {
   const textSame=$("textBase").value.trim().replace(/\/+$/,"")===c.text_base;
   $("h3key").placeholder=h3Same&&c.h3_configured?"已配置 Key（留空继续使用）":"请输入 H3 API Key";
   $("textKey").placeholder=textSame&&c.text_configured?"已配置 Key（留空继续使用）":"请输入文本 API Key";
+  $("douyinToken").placeholder=$("openId").value.trim()===c.douyin_open_id&&c.douyin_configured?"已配置 Token（留空继续使用）":"请输入当前账号的 Access Token";
 }
 function saveConfig(clearKind) {
   const data=snapshot();
   if (clearKind==="h3") {data.clear_h3_key=true;data.h3_key=null;}
   if (clearKind==="text") {data.clear_text_key=true;data.text_key=null;}
+  if (clearKind==="douyin") {data.clear_douyin_token=true;data.douyin_token=null;}
   const execute=async()=>{
     if (!configLoaded) throw new Error("本机模型配置尚未加载成功，请刷新页面");
     const c=await call("/config",{method:"POST",body:data});
@@ -44,6 +47,8 @@ function saveConfig(clearKind) {
     if (data.text_key&&$("textKey").value.trim()===data.text_key) $("textKey").value="";
     if (clearKind==="h3") $("h3key").value="";
     if (clearKind==="text") $("textKey").value="";
+    if (data.douyin_token&&$("douyinToken").value.trim()===data.douyin_token&&$("openId").value.trim()===data.douyin_open_id) $("douyinToken").value="";
+    if (clearKind==="douyin"&&$("openId").value.trim()===data.douyin_open_id) $("douyinToken").value="";
     showSaved(c);
     configStatus("已保存到本机，下次启动自动恢复。");
     return c;
@@ -56,16 +61,19 @@ for(const id of configFields) {
   $(id).addEventListener("change",()=>{if(configLoaded) saveConfig().catch(()=>{});});
 }
 $("saveVideoConfig").onclick=()=>saveConfig().catch(()=>{});
+$("saveDouyinConfig").onclick=()=>saveConfig().catch(()=>{});
+$("clearDouyinToken").onclick=()=>{if(confirm("清除当前抖音账号的已保存 Access Token？")) saveConfig("douyin").catch(()=>{});};
 $("clearH3Key").onclick=()=>{if(confirm("清除当前地址的已保存视频 Key？")) saveConfig("h3").catch(()=>{});};
 $("clearTextKey").onclick=()=>{if(confirm("清除当前地址的已保存文本 Key？")) saveConfig("text").catch(()=>{});};
 const configReady=call("/config").then(c=>{
   $("h3Base").value=c.h3_base; $("textBase").value=c.text_base; $("textModel").value=c.text_model;
+  $("openId").value=c.douyin_open_id||"";
   configLoaded=true; showSaved(c);
   configStatus("本机配置已加载。");
 }).catch(e=>configStatus("读取配置失败："+e.message)).finally(()=>{
-  for(const id of [...configFields,"saveVideoConfig","clearH3Key","clearTextKey"]) $(id).disabled=false;
+  for(const id of [...configFields,"saveVideoConfig","clearH3Key","clearTextKey","saveDouyinConfig","clearDouyinToken"]) $(id).disabled=false;
 });
-for(const id of [...configFields,"saveVideoConfig","clearH3Key","clearTextKey"]) $(id).disabled=true;
+for(const id of [...configFields,"saveVideoConfig","clearH3Key","clearTextKey","saveDouyinConfig","clearDouyinToken"]) $(id).disabled=true;
 async function ensureSaved(){
   await configReady;
   return saveConfig();
@@ -212,8 +220,10 @@ $("publish").onclick = async () => {
   const private_status = Number($("visibility").value);
   $("publish").disabled = true; $("render").disabled = true; $("generate").disabled = true; $("resume").disabled = true;
   try {
+    await ensureSaved();
+    if ($("openId").value.trim()!==open_id) throw new Error("抖音账号已改变，请重新确认发布账号");
     publishStatus("正在上传并创建作品，请勿重复提交…");
-    const result = await call("/tasks/"+encodeURIComponent(task)+"/publish",{method:"POST",header:"X-Douyin-Token",key:$("douyinToken").value,body:{text,open_id,private_status,allow_download:$("allowDownload").checked}});
+    const result = await call("/tasks/"+encodeURIComponent(task)+"/publish",{method:"POST",header:"X-Douyin-Token",key:"",body:{text,open_id,private_status,allow_download:$("allowDownload").checked}});
     publishStatus("抖音已接收作品，等待平台审核。作品 ID："+result.item_id);
   } catch(e) {
     publishStatus(e.message + "；请先查询任务状态或检查抖音作品，再决定是否重试。");

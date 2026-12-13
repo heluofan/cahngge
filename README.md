@@ -228,7 +228,7 @@ ssh -p 11079 heluofan@112.27.96.69
 
 H3 Key 和文本 Key 可填入页面，或者在启动前设置环境变量 H3_API_KEY、VIDEO_TEXT_API_KEY。H3_API_BASE 默认 https://api.minimax.io；VIDEO_TEXT_BASE 默认 https://api.minimax.io/v1；VIDEO_TEXT_MODEL 默认 MiniMax-M3，可通过环境变量改成你已有的单个 OpenAI 兼容文本模型。关闭优化时原描述直接进入 H3，不请求文本模型。文本模型和 H3 API 的计费独立。
 
-抖音需在开放平台申请「代替用户发布内容到抖音」能力（video.create.bind），完成 OAuth 授权取得 open_id 和 access_token。把两项填入页面（也可用 DOUYIN_ACCESS_TOKEN 环境变量），填写描述、话题、可见范围，预览成品后点击发布。程序直接调用官方 upload_video / create_video；默认仅自己可见，用户可选择公开。提交成功不代表通过审核。当前没有内置 OAuth 登录和刷新流程，token 过期需重新授权；不会保存 token 或登录 Cookie。如果创建请求结果不确定，锁定该任务以避免重复发布，请先到抖音核查。
+抖音需在开放平台申请「代替用户发布内容到抖音」能力（video.create.bind），完成 OAuth 授权取得 open_id 和 access_token。把两项填入页面（环境变量方式须同时设置 DOUYIN_OPEN_ID 与 DOUYIN_ACCESS_TOKEN），填写描述、话题、可见范围，预览成品后点击发布。程序直接调用官方 upload_video / create_video；默认仅自己可见，用户可选择公开。提交成功不代表通过审核。当前没有内置 OAuth 登录和刷新流程，token 过期需重新授权；Access Token 保存在本机系统凭据库，不保存登录 Cookie。如果创建请求结果不确定，锁定该任务以避免重复发布，请先到抖音核查。
 
 文档：
 - https://platform.minimax.io/docs/api-reference/video-generation-v2-create
@@ -248,4 +248,4 @@ H3 Key 和文本 Key 可填入页面，或者在启动前设置环境变量 H3_A
 
 ### 模型配置持久化
 
-主页面填写视频与文本 API 地址、Key 和文本模型名称，修改后自动保存，也可点击「保存模型配置」。地址和模型名称写入用户目录 ~/.cahngge/video-settings.json；Key 由 Python keyring 保存在操作系统凭据库（Windows 凭据管理器、macOS Keychain 或 Linux Secret Service/KWallet），不进入 JSON、浏览器存储或 Git 仓库。重启后 Key 输入框显示已配置提示，留空即使用已保存的 Key。每个 Key 与对应规范化 API 地址绑定，切换地址不会把原 Key 发送给新服务。支持替换和清除当前地址的 Key。若系统没有可用凭据库，会明确报告保存失败，不降级成明文文件。抖音 OAuth Token 仍按原流程处理。
+主页面填写视频与文本 API 地址、Key 和文本模型名称，修改后自动保存，也可点击「保存模型配置」。地址和模型名称写入用户目录 ~/.cahngge/video-settings.json；Key 由 Python keyring 保存在操作系统凭据库（Windows 凭据管理器、macOS Keychain 或 Linux Secret Service/KWallet），不进入 JSON、浏览器存储或 Git 仓库。重启后 Key 输入框显示已配置提示，留空即使用已保存的 Key。每个 Key 与对应规范化 API 地址绑定，切换地址不会把原 Key 发送给新服务。支持替换和清除当前地址的 Key。若系统没有可用凭据库，会明确报告保存失败，不降级成明文文件。抖音 Open ID 也写入本机配置，Access Token 由系统凭据库按 Open ID 单独保存。启动自动恢复账号，留空使用已保存 Token；切换账号不会复用其他账号的 Token。支持自动保存、手动保存、替换和清除当前账号 Token；OAuth Token 过期后仍需重新授权并填入新值，不自动刷新。

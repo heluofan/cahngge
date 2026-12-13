@@ -59,6 +59,34 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
                                           text_model=req.text_model, clear_h3_key=True))
             self.assertFalse(v.public_settings()["h3_saved"])
 
+    def test_douyin_account_persistence_and_isolation(self):
+        import tempfile
+        import json
+        from pathlib import Path
+        passwords = {}
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(v, "SETTINGS_PATH", Path(temp) / "settings.json"), \
+                patch("keyring.set_password", side_effect=lambda s, a, p: passwords.update({(s,a):p})), \
+                patch("keyring.get_password", side_effect=lambda s, a: passwords.get((s,a))), \
+                patch("keyring.delete_password", side_effect=lambda s, a: passwords.pop((s,a), None)):
+            fields = dict(h3_base="https://example.com", text_base="https://example.com/v1",
+                          text_model="test-model")
+            res = json.loads(v.save_config(v.ModelSettings(**fields, douyin_open_id="account-A",
+                                                           douyin_token="fake-token-A")).body)
+            self.assertEqual(res["douyin_open_id"], "account-A")
+            self.assertTrue(res["douyin_saved"])
+            self.assertNotIn("fake-token-A", str(res))
+            self.assertNotIn("fake-token-A", v.SETTINGS_PATH.read_text())
+            self.assertEqual(v.resolve_douyin_token("account-A"), "fake-token-A")
+            v.save_config(v.ModelSettings(**fields))
+            self.assertEqual(v.read_settings()["douyin_open_id"], "account-A")
+            res = json.loads(v.save_config(v.ModelSettings(**fields, douyin_open_id="account-B")).body)
+            self.assertFalse(res["douyin_saved"])
+            with self.assertRaises(HTTPException):
+                v.resolve_douyin_token("account-B")
+            v.save_config(v.ModelSettings(**fields, douyin_open_id="account-A", clear_douyin_token=True))
+            self.assertFalse(v.public_settings()["douyin_saved"])
+
     def test_prompt_controls_position_without_override(self):
         p = v.h3_payload(v.Generation(prompt="人物在右上角", images=[IMAGE, IMAGE]))
         self.assertIn("人物在右上角", p["content"][0]["text"])
