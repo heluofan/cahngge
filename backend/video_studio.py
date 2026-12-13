@@ -230,6 +230,9 @@ def h3_payload(req: Generation) -> dict:
         "content": [
             {"type": "text", "text": req.prompt},
             {"type": "image_url", "image_url": {"url": uri}, "role": "first_frame"},
+            # 同一张图同时作为尾帧：首尾闭环，模型没有自由发挥空间，
+            # 不会用推镜头/缩放去"填满"时长。
+            {"type": "image_url", "image_url": {"url": uri}, "role": "last_frame"},
         ],
         "duration": req.duration,
         "ratio": "adaptive",

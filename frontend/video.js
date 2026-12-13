@@ -278,11 +278,14 @@ function currentGeneration() {
 }
 function showH3Request(payload, snapshot, label) {
   const content=payload?.content;
-  if (!Array.isArray(content) || content.length!==2 ||
-      content[0]?.type!=="text" || content[0].text!==snapshot.prompt ||
-      content[1]?.type!=="image_url" || content[1].role!=="first_frame" ||
-      content[1].image_url?.url!==snapshot.images[0]) {
-    throw new Error("H3 请求核对失败：图片或提示词与页面提交内容不同");
+  const sameImage=Array.isArray(content)&&content.length===3 &&
+      content[0]?.type==="text" && content[0].text===snapshot.prompt &&
+      content[1]?.type==="image_url" && content[1].role==="first_frame" &&
+      content[2]?.type==="image_url" && content[2].role==="last_frame" &&
+      content[1].image_url?.url===snapshot.images[0] &&
+      content[2].image_url?.url===snapshot.images[0];
+  if (!sameImage) {
+    throw new Error("H3 请求核对失败：首帧/尾帧或提示词与页面提交内容不同");
   }
   $("h3Audit").hidden=false;
   $("h3AuditTitle").textContent=label;
