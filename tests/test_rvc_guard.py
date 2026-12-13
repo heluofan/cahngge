@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 import soundfile as sf
 
-from backend.rvc_guard import HOP, SR, corrected_f0, patch_pcm, plan_pitch
+from backend.rvc_guard import HOP, SR, corrected_f0, patch_pcm, plan_pitch, repair_chunk_clicks
 from scripts import infer_mutsumi_rvc as cli
 
 
@@ -105,8 +105,37 @@ class PitchTests(unittest.TestCase):
         np.testing.assert_array_equal(out, audio)
 
 
+class ChunkClickTests(unittest.TestCase):
+    def test_click_suppression_has_sub_millisecond_support(self):
+        # Same 500 Hz vowel, but the right chunk restarts out of phase.
+        x = np.rint(26000 * np.cos(2*np.pi*np.arange(8000)/80)).astype(np.int16)
+        x[4000:] *= -1
+        source = x.copy()
+        y = repair_chunk_clicks(x, [(4000, 500.)], 40000)
+        np.testing.assert_array_equal(x, source)
+        np.testing.assert_array_equal(y[:3980], x[:3980])
+        np.testing.assert_array_equal(y[4020:], x[4020:])
+        self.assertLess(np.max(abs(np.diff(y.astype(float)))), 6000)
+        self.assertLessEqual(np.max(abs(y.astype(float))), 26000)
+
+        def high_band(samples):
+            window = samples[3600:4400] * np.hanning(800)
+            return np.sum(np.abs(np.fft.rfft(window)[160:])**2)
+
+        self.assertLess(high_band(y), .01 * high_band(x))
+
+    def test_no_search_outside_joins_or_changes_to_attacks(self):
+        x = np.rint(12000 * np.cos(2*np.pi*np.arange(8000)/80)).astype(np.int16)
+        self.assertIs(repair_chunk_clicks(x, [(4000, 500.)], 40000), x)
+        x[4000:] *= -1
+        for joins in ([], [(2500, 500.)], [(4000, 0.)], [(4000, 180.)], [(5, 500.)]):
+            self.assertIs(repair_chunk_clicks(x, joins, 40000), x)
+        x[:4000] = 0
+        self.assertIs(repair_chunk_clicks(x, [(4000, 500.)], 40000), x)
+
+
 class CliTests(unittest.TestCase):
-    def render(self, raw, *flags):
+    def render(self, raw, *flags, seam=False):
         # Reproduce the pinned pipeline's destructive interpolation and a
         # dropped frame at the first chunk boundary. No model code in CI.
         renders = []
@@ -135,6 +164,9 @@ class CliTests(unittest.TestCase):
             def vc(self, model, net, sid, x, pitch, fine):
                 # Make even the untouched samples differ on a second run.
                 pcm = np.repeat(fine[0] + 100*len(renders), 400).astype(np.int16)
+                if seam:
+                    phase = np.arange(len(pcm)) * (2 * np.pi / 80)
+                    pcm = np.rint((12000 if self.drop else -12000) * np.cos(phase)).astype(np.int16)
                 return pcm[:-400] if self.drop else pcm
 
             def pipeline(self, model, net, sid, audio, times, key, method, *args):
@@ -184,6 +216,21 @@ class CliTests(unittest.TestCase):
         np.testing.assert_array_equal(original[27600:], repaired[27600:])
         self.assertTrue(np.all(repaired[25600:26800] > 700))
         np.testing.assert_array_equal(self.render(raw, "--f0-method", "pm")[0], original)
+
+    def test_known_join_uses_actual_chunk_length_even_without_f0_edits(self):
+        raw = np.full(100, 500.)
+        original, _ = self.render(raw, "--no-artifact-guard", seam=True)
+        repaired, renders = self.render(raw, seam=True)
+        self.assertEqual(len(renders), 1)
+        # HuBERT dropped one frame: this join is at 490 not 500 ms.
+        cut = 49 * 400
+        self.assertGreater(abs(int(original[cut]) - int(original[cut-1])), 20000)
+        self.assertLess(abs(int(repaired[cut]) - int(repaired[cut-1])), 500)
+        np.testing.assert_array_equal(original[:cut-20], repaired[:cut-20])
+        np.testing.assert_array_equal(original[cut+20:], repaired[cut+20:])
+        # A pitch change across the cut is not a steady high note.
+        raw[50:] = 650.
+        np.testing.assert_array_equal(self.render(raw, seam=True)[0], original)
 
     def test_clean_input_no_replay(self):
         raw = np.full(100, 525.)

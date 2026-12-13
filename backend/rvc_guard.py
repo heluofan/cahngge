@@ -239,6 +239,55 @@ def patch_pcm(original, candidate, changed, rate):
     return result
 
 
+def repair_chunk_clicks(pcm, joins, rate):
+    """De-step known NSF joins only; no filtering, resampling or time shift.
+
+    Each independent synthesis restarts the excitation phase. If both sides
+    carry the same high note but the join has a unique slope outlier, spread
+    only that excess step symmetrically across at most one millisecond.
+    """
+    result = pcm
+    repaired = []
+    for index, hz in joins:
+        if not 300 <= hz <= 1100:
+            continue
+        period = round(rate / hz)
+        span = 3 * period
+        if index < span or index + span > len(pcm):
+            continue
+        x = pcm[index-span:index+span].astype(float)
+        diff = np.diff(x)
+        jump = diff[span-1]
+        nearby = max(np.abs(diff[:span-1]).max(), np.abs(diff[span:]).max())
+        if abs(jump) <= max(512, 3 * nearby):
+            continue
+
+        # Reject a consonant, a genuine onset, silence or a pitch change.
+        def periodic(y):
+            y = y - y.mean()
+            a, b = y[:-period], y[period:]
+            power = a @ a + b @ b
+            return power > 0 and 2 * (a @ b) > .7 * power
+
+        if not (periodic(x[:span]) and periodic(x[span:])):
+            continue
+        excess = jump - .5 * (diff[span-2] + diff[span])
+        n = min(rate // 2000, period // 4)
+        ramp = .25 * (1 - np.cos(np.linspace(0., np.pi, n)))
+        patch = np.rint(x[span-n:span+n] + excess * np.r_[ramp, -ramp[::-1]])
+        if (patch.min() < x.min() or patch.max() > x.max()
+                or np.abs(np.diff(patch)).max() >= .5 * abs(jump)):
+            continue
+        if result is pcm:
+            result = pcm.copy()
+        result[index-n:index+n] = patch
+        repaired.append(index / rate)
+    if repaired:
+        print("[RVC 拼接纠错] 高音断点（秒）：" +
+              ", ".join(f"{t:.3f}" for t in repaired), flush=True)
+    return result
+
+
 class GuardedPitch:
     """Mixin for the pinned Pipeline. One instance per inference request.
 
@@ -267,6 +316,7 @@ class GuardedPitch:
         )
         original = super().get_f0(x, p_len, f0_up_key, f0_method)
         pad = self.t_pad // self.window
+        self._pitch_scale = 2 ** (f0_up_key / 12)
         self._plan = plan_pitch(self.model_rmvpe.raw_hz[:p_len], x, pad_frames=pad)
         self._plan.unvoiced &= original[1][pad:p_len-pad] > 0
         if self._plan.changed.any():
@@ -278,14 +328,21 @@ class GuardedPitch:
 
     def vc(self, model, net_g, sid, audio0, pitch, pitchf, *args):
         pcm = super().vc(model, net_g, sid, audio0, pitch, pitchf, *args)
-        if not self._replay and self._plan.changed.any():
+        if not self._replay:
             # The pinned pipeline cuts on frame boundaries. HuBERT can drop
-            # a final frame on each chunk. Do not accumulate that drift.
+            # a final frame on each chunk. The pitch cursor and PCM position
+            # therefore advance on different clocks.
             n = pitch.shape[-1] - 2 * (self.t_pad // self.window)
-            rendered = (len(pcm) - 2 * self.t_pad_tgt) // self._samples_per_frame
+            count = max(0, len(pcm) - 2 * self.t_pad_tgt)
+            rendered = count // self._samples_per_frame
             if not 0 <= rendered <= n:
                 raise ValueError("Unexpected RVC chunk length")
+            if self._cursor >= 2:
+                notes = self._plan.hz[self._cursor-2:self._cursor+2] * self._pitch_scale
+                if len(notes) == 4 and notes.min() > 0 and notes.max() < 1.06 * notes.min():
+                    self._joins.append((self._written, float(np.median(notes))))
             self._masks.append(self._plan.changed[self._cursor:self._cursor + rendered])
+            self._written += count
             self._cursor += n
         return pcm
 
@@ -295,7 +352,8 @@ class GuardedPitch:
         self._replay = False
         self._cuda = str(self.device).startswith("cuda")
         self._samples_per_frame = self.t_pad_tgt // (self.t_pad // self.window)
-        self._cursor = 0
+        self._cursor = self._written = 0
+        self._joins = []
         self._masks = []
         original = self.pipeline(*args)
         plan = self._plan
@@ -307,12 +365,16 @@ class GuardedPitch:
         if not self._masks:
             return original
         mask = np.concatenate(self._masks)
-        if not mask.any():
-            return original
-        self._replay = True
-        with torch.random.fork_rng(devices=[self.device] if self._cuda else []):
-            torch.set_rng_state(self._cpu_state)
-            if self._cuda:
-                torch.cuda.set_rng_state(self._gpu_state, self.device)
-            candidate = self.pipeline(*args)
-        return patch_pcm(original, candidate, mask, rate)
+        if mask.any():
+            self._replay = True
+            with torch.random.fork_rng(devices=[self.device] if self._cuda else []):
+                torch.set_rng_state(self._cpu_state)
+                if self._cuda:
+                    torch.cuda.set_rng_state(self._gpu_state, self.device)
+                candidate = self.pipeline(*args)
+            original = patch_pcm(original, candidate, mask, rate)
+
+        # Only native-rate output has exact, single-sample join positions.
+        if rate == self._samples_per_frame * 100:
+            return repair_chunk_clicks(original, self._joins, rate)
+        return original

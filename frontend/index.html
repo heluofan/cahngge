@@ -182,7 +182,7 @@
               <select id="f0Method" aria-label="音高提取算法"><option value="rmvpe" selected>RMVPE（推荐）</option><option value="pm">PM（对照）</option><option value="fcpe">FCPE（实验）</option></select><p>先用 RMVPE；音高跟踪错误时再对照其他算法。</p></div>
           </div>
           <div class="source-mode">
-            <div><b>局部纠错 · 仅 RMVPE</b><small>检查高音误跳、恢复清音保护。命中时同模型多跑一次，关闭可对照。</small></div>
+            <div><b>局部纠错 · 仅 RMVPE</b><small>检查高音误跳、清音保护和分块咔哒声。仅前两项命中时同模型多跑一次，关闭可对照。</small></div>
             <label class="toggle">
               <input id="artifactGuard" type="checkbox" checked>
               <span class="toggle-track"></span>
