@@ -47,7 +47,7 @@ class OptimizePrompt(Prompt):
 
 class Generation(Prompt):
     model_config = ConfigDict(extra="forbid")
-    duration: StrictInt = Field(default=8, ge=4, le=15)
+    duration: StrictInt = Field(default=4, ge=4, le=15)
     ratio: Literal["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=1, max_length=1)

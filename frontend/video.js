@@ -110,7 +110,7 @@ $("melancholyPreset").onclick=()=>{
 // 提示词里的"N-second video"跟着时长输入同步，避免说 8 秒却写 4-second。
 function syncPromptDuration(){
   const raw=Number($("duration").value);
-  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):8;
+  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):4;
   if($("duration").value!==String(seconds))$("duration").value=String(seconds);
   const box=$("prompt");
   box.value=box.value.replace(/\b\d+-second video\b/g, seconds+"-second video");
@@ -273,7 +273,7 @@ function currentGeneration() {
     throw new Error("请先选择一张构图预设，确认完整首帧已显示");
   const prompt=$("prompt").value;
   if (!prompt.trim()) throw new Error("请填写视频描述");
-  return {prompt,duration:Number($("duration").value)||8,ratio:$("ratio").value,resolution:$("resolution").value,
+  return {prompt,duration:Number($("duration").value)||4,ratio:$("ratio").value,resolution:$("resolution").value,
           layout_mode:"first_frame",images:[selectedFrame]};
 }
 function showH3Request(payload, snapshot, label) {
