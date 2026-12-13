@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import base64
-import asyncio
-import io
 import binascii
 import hashlib
 import json
@@ -46,23 +44,12 @@ class OptimizePrompt(Prompt):
     model: str = Field(default=TEXT_MODEL, min_length=1, max_length=200)
 
 
-class CharacterLayer(BaseModel):
-    background: str = Field(max_length=16 * 1024 * 1024)
-    key_color: Literal["green", "magenta", "blue"]
-    x: float = Field(ge=0, le=1)
-    bottom: float = Field(gt=0, le=1)
-    height: float = Field(gt=0, le=1)
-    width: float = Field(gt=0, le=1)
-    preview: str = Field(max_length=16 * 1024 * 1024)
-
-
 class Generation(Prompt):
     duration: StrictInt = Field(default=4, ge=4, le=4)
     ratio: Literal["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=1, max_length=2)
-    layout_mode: Literal["references", "first_frame", "character_layer"] = "references"
-    layer: CharacterLayer | None = None
+    layout_mode: Literal["references", "first_frame"] = "references"
 
 
 class ModelSettings(BaseModel):
@@ -221,30 +208,23 @@ def h3_payload(req: Generation) -> dict:
         raise HTTPException(400, "请填写视频描述")
     # Reference order is explicit; the user prompt alone specifies layout/actions.
     prompt = "参考图1是动漫人物，参考图2是背景。画面必须完整铺满指定画幅，四边均为实际画面，不得出现上下或左右黑边、边框、留白、画中画或模拟播放器界面。严格按照以下提示词生成：\n" + req.prompt
-    if req.layout_mode == "character_layer":
-        if len(req.images) != 1 or req.layer is None:
-            raise HTTPException(400, "锁定构图模式需要一张人物动画首帧及本地合成信息")
-        color = {"green": "纯绿色 #00FF00", "magenta": "纯洋红色 #FF00FF", "blue": "纯蓝色 #0000FF"}[req.layer.key_color]
-        prompt = (
-            "这是绿幕抠像素材，只有人物动画有效。"
-            f"背景始终为均匀平直的{color}色幕，铺满整个画面，无色差、无渐变、无阴影、无环境、无光效、无字幕、无其他对象。"
-            "保持参考图人物的身份、五官、服饰、颜色和身体比例完全不变，动作幅度自然，不要为了把整个人塞进画面而把人物缩小。"
-            "人物占画面的大小与参考图一致即可；保留头部、双脚和完整身形，不要主动放大或缩小，尽量保持原图留出的色幕安全边距。最终大小及位置由本地合成决定。"
-            "人物站位固定：不平移、不转身、不改变朝向、不靠近或远离镜头，身体重心不发生位移。"
-            "相机绝对静止，不推拉、不变焦、不摇移、不切镜。"
-            "人物原地唱歌：上半身随节奏做轻微左右摆动，肩膀自然起伏；头部保持基本朝前，只做很小幅度的跟随晃动；"
-            "嘴部清晰自然地张开与闭合，像在逐字唱歌，开合幅度明显但不过度夸张；眼睛与表情保持自然稳定。"
-            "手部与下半身尽量保持静止，不要挥手、不要大范围摆动，避免遮住脸。"
-            "4 秒内的动作循环往复，起始帧与结束帧的人物姿态、嘴部状态、身体位置尽量一致，便于无缝首尾衔接循环播放。"
-            "以下补充描述只用于细化人物动作，不得改变色幕、镜头、人物大小或人物身份：\n" + req.prompt
-        )
-    elif req.layout_mode == "first_frame":
+    if req.layout_mode == "first_frame":
         if len(req.images) != 1:
             raise HTTPException(400, "首帧模式只接收一张已合成的构图图")
         prompt = (
-            "输入图是已经确认的最终构图首帧。保持人物位置、大小、服装、背景和镜头不变；"
-            "不得放大、移动人物、改变构图、推拉镜头或添加黑边。仅执行以下动作描述：\n"
+            "严格要求根据输入的这一张完整图片作为视频头帧生成视频。"
+            "这不是灵感图，而是唯一且必须严格遵守的构图基准，第一帧必须与输入图一致。"
+            "只让人物自然张嘴闭嘴唱歌，身体位置不要动，身体只做非常轻微的原地摆动。"
+            "严格按照要求做，不允许任何自作主张、自作聪明，除此以外不要有任何改动。"
+            "从第一帧到最后一帧，人物在画面中的位置、大小、身体比例、五官、发型、服装、朝向、画风必须保持一致；"
+            "固定脚底位置和人物中心，不得移动人物、放大缩小人物、改变景别或裁切身体。"
+            "背景的每个物体、位置、色彩、清晰度、光照和构图保持静止，不得重绘、模糊、变暗或添加任何物体。"
+            "镜头完全固定，禁止推拉、变焦、平移、旋转、切镜、重新构图、裁切、补边、黑边、留白、字幕和特效。"
+            f"整个视频必须保持输入首帧的{req.ratio}画幅，完整铺满画面。"
+            "仅允许嘴部开合与身体极轻微原地摆动，其他一切保持原样。"
+            "以下补充描述仅用于细化上述允许的动作；若有冲突，以上约束优先：\n"
             + req.prompt
+            + "\n再次强调：严格以输入图为头帧，只让人物张嘴闭嘴唱歌和身体稍微摆动，身体位置不要动，除此之外不要有任何改动。"
         )
     elif len(req.images) != 2:
         raise HTTPException(400, "普通参考图模式需要人物图和背景图")
@@ -262,11 +242,11 @@ def h3_payload(req: Generation) -> dict:
         if not raw or len(raw) > 30 * 1024 * 1024:
             raise HTTPException(400, "参考图大小无效")
         content.append({"type": "image_url", "image_url": {"url": uri},
-                        "role": "first_frame" if req.layout_mode != "references" else "reference_image"})
+                        "role": "first_frame" if req.layout_mode == "first_frame" else "reference_image"})
     # H3 只出画面，不生成音频；generate_audio 不是官方字段，部分网关会因
     # 未列入白名单而返回 "Unlisted generation fields"，因此不要发给上游。
     payload = {"model": MODEL, "content": content, "duration": req.duration,
-               "ratio": "adaptive" if req.layout_mode != "references" else req.ratio, "resolution": req.resolution}
+               "ratio": "adaptive" if req.layout_mode == "first_frame" else req.ratio, "resolution": req.resolution}
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 63 * 1024 * 1024:
         raise HTTPException(400, "参考图编码后请求过大，请缩小图片")
     return payload
@@ -374,7 +354,7 @@ async def optimize(req: OptimizePrompt, x_text_key: Annotated[str | None, Header
     data = await upstream("POST", api_base(endpoint, TEXT_BASE, "text") + "/chat/completions",
         headers={"Authorization": "Bearer " + key},
         json={"model": req.model, "messages": [
-            {"role": "system", "content": "你是短视频导演。只输出优化后的中文视频描述。必须保留用户指定的人物位置、尺寸、两张参考图的用途、背景、动作和镜头约束，不得改变布局或增加无关人物。适合4秒静音循环动画，不要输出解释。"},
+            {"role": "system", "content": "只优化人物张嘴闭嘴唱歌和身体轻微原地摆动的动作描述，不得建议移动、缩放人物、改变背景、镜头、构图、画风或增加其他动作和元素。严格遵守输入首帧。适合4秒循环动画，只输出中文描述。"},
             {"role": "user", "content": req.prompt}], "stream": False})
     try:
         result = data["choices"][0]["message"]["content"]
@@ -390,19 +370,10 @@ async def generate(req: Generation, x_h3_key: Annotated[str | None, Header()] = 
                    x_h3_base: Annotated[str | None, Header()] = None):
     endpoint = x_h3_base or read_settings()["h3_base"]
     key = resolve_model_key("h3", x_h3_key, endpoint)
-    payload = h3_payload(req)
-    if req.layout_mode == "character_layer":
-        validate_layer(req.layer, req.images[0], req.ratio)
-        STORE.mkdir(parents=True, exist_ok=True)
     data = await upstream("POST", api_base(endpoint, H3, "h3") + "/video_generation",
-                          headers={"Authorization": "Bearer " + key}, json=payload)
+                          headers={"Authorization": "Bearer " + key}, json=h3_payload(req))
     task_id = str(data.get("task_id") or "")
-    path = task_path(task_id)
-    if req.layout_mode == "character_layer":
-        try:
-            layer_path(path).write_text(json.dumps({"layer": req.layer.model_dump(), "input": req.images[0]}, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            raise HTTPException(500, f"H3 任务已提交 {task_id}，但本地构图保存失败；不要重复扣费生成")
+    task_path(task_id)
     return {"task_id": task_id}
 
 
@@ -442,14 +413,6 @@ async def save_video(url: str, destination: Path):
 async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
                  x_h3_base: Annotated[str | None, Header()] = None):
     path = task_path(task_id)
-    raw_path = path.with_suffix(".h3.mp4")
-    if layer_path(path).is_file() and raw_path.is_file():
-        if not path.is_file():
-            await asyncio.to_thread(compose_character_video, raw_path, path, layer_path(path))
-        report = layer_report(path)
-        return {"task_id": task_id, "status": "succeeded", "duration": report.get("duration", 4),
-                "ready": True, "layout_report": report,
-                "publish_state": publish_state(mv_path(task_id)), "mv_ready": mv_path(task_id).is_file()}
     endpoint = x_h3_base or read_settings()["h3_base"]
     key = resolve_model_key("h3", x_h3_key, endpoint)
     data = await upstream("GET", api_base(endpoint, H3, "h3") + "/query/video_generation/" + task_id,
@@ -462,25 +425,10 @@ async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
         url = (task.get("content") or {}).get("url")
         if not isinstance(url, str):
             raise HTTPException(502, "H3 未返回视频地址")
-        if layer_path(path).is_file():
-            raw_path = path.with_suffix(".h3.mp4")
-            if not raw_path.is_file():
-                await save_video(url, raw_path)
-            await asyncio.to_thread(compose_character_video, raw_path, path, layer_path(path))
-        else:
-            await save_video(url, path)
+        await save_video(url, path)
     return {"task_id": task_id, "status": state, "duration": task.get("duration"),
             "error": task.get("error"), "ready": state == "succeeded" and path.is_file(),
-            "layout_report": layer_report(path),
             "publish_state": publish_state(mv_path(task_id)), "mv_ready": mv_path(task_id).is_file()}
-
-
-@router.get("/tasks/{task_id}/raw")
-def raw_video(task_id: str):
-    path = task_path(task_id).with_suffix(".h3.mp4")
-    if not path.is_file():
-        raise HTTPException(404, "本机尚未保存 H3 原始素材")
-    return FileResponse(path, media_type="video/mp4")
 
 
 @router.get("/tasks/{task_id}/video")
@@ -513,204 +461,6 @@ def run_ffmpeg(args: list[str], timeout: int = 600) -> None:
     if result.returncode:
         raise HTTPException(422, "视频/音频处理失败：" +
                             result.stderr.decode("utf-8", "replace")[-600:])
-
-
-LAYER_LOCK = threading.Lock()
-
-
-def cleanup_temp_dir(path: Path) -> None:
-    """逐文件清理临时目录，避开沙箱对 shutil.rmtree 的批量删除守卫。"""
-    try:
-        for child in path.iterdir():
-            try:
-                child.unlink()
-            except OSError:
-                pass
-        path.rmdir()
-    except OSError:
-        pass
-
-
-def layer_path(path: Path) -> Path:
-    return path.with_suffix(".layout.json")
-
-
-def load_layer_image(uri: str):
-    from PIL import Image
-    match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)", uri)
-    if not match or len(match[2]) > 16 * 1024 * 1024:
-        raise HTTPException(400, "构图图片格式或大小无效")
-    try:
-        image = Image.open(io.BytesIO(base64.b64decode(match[2], validate=True)))
-        if not (256 <= image.width <= 2560 and 256 <= image.height <= 2560):
-            raise ValueError()
-        return image.convert("RGB")
-    except (OSError, ValueError, binascii.Error):
-        raise HTTPException(400, "无法解码构图图片")
-
-
-def validate_layer(layer: CharacterLayer, first_frame: str, ratio: str):
-    bg = load_layer_image(layer.background)
-    preview = load_layer_image(layer.preview)
-    first = load_layer_image(first_frame)
-    a, b = map(int, ratio.split(":"))
-    if bg.size != preview.size or bg.width*b != bg.height*a or first.width != first.height:
-        raise HTTPException(400, "本地构图画幅不匹配")
-    if (layer.x - layer.width/2 < -0.002 or layer.x + layer.width/2 > 1.002
-            or layer.height > layer.bottom):
-        raise HTTPException(400, "人物预设超出画布")
-    # Fail before a paid request if the input matte is not usable.
-    extract_character(first, layer.key_color)
-
-
-def extract_character(image, key_color: str):
-    import numpy as np
-    from PIL import Image
-    arr = np.asarray(image.convert("RGB"), dtype=np.int32)
-    r, g, b = arr[:,:,0], arr[:,:,1], arr[:,:,2]
-    if key_color == "green":
-        score = g - np.maximum(r,b)
-    elif key_color == "magenta":
-        score = np.minimum(r,b) - g
-    else:
-        score = b - np.maximum(r,g)
-    # Floating-point ramp avoids signed integer overflow on saturated keys.
-    alpha = (np.clip((85.0-score)/55.0, 0, 1)*255).astype(np.uint8)
-    foreground = alpha > 100
-    # Ignore isolated edge speckles; do not mistake a 1–3px safe margin
-    # for actual clipping. Check the original image, never padded frames.
-    min_row = max(2, round(image.width*.003))
-    min_col = max(2, round(image.height*.003))
-    ys = np.flatnonzero(foreground.sum(axis=1) >= min_row)
-    xs = np.flatnonzero(foreground.sum(axis=0) >= min_col)
-    if not len(xs) or not len(ys):
-        raise HTTPException(422, "色幕内未检测到人物")
-    x0,y0,x1,y1=int(xs[0]),int(ys[0]),int(xs[-1])+1,int(ys[-1])+1
-    w,h=x1-x0,y1-y0
-    if w<12 or h<24 or int(foreground[y0:y1,x0:x1].sum())<120:
-        raise HTTPException(422, f"人物有效像素不足（{w}×{h}），无法可靠放大")
-    # Reject real clipping, rather than a small person or close-to-edge
-    # silhouette. Edge contact with meaningful foreground is not repairable.
-    if ((x0==0 and foreground[:,0].sum()>=min_col)
-        or (x1==image.width and foreground[:,-1].sum()>=min_col)
-        or (y0==0 and foreground[0,:].sum()>=min_row)
-        or (y1==image.height and foreground[-1,:].sum()>=min_row)):
-        raise HTTPException(422, f"人物确实接触原视频边界（{w}×{h}），可能被裁切")
-    edge = np.concatenate((score[0,:],score[-1,:],score[:,0],score[:,-1]))
-    if np.mean(edge > 65) < .93:
-        raise HTTPException(422, "H3 色幕边缘不均匀，无法可靠抠像")
-    if np.mean(score > 65) < .08:
-        raise HTTPException(422, "H3 色幕有效区域不足")
-    mask = Image.fromarray(alpha, "L")
-    rgba=image.convert("RGBA")
-    rgba.putalpha(mask)
-    return rgba.crop((x0,y0,x1,y1))
-
-
-def place_character(background, character, layer: CharacterLayer):
-    from PIL import Image
-    w,h=background.size
-    target_w=max(1, round(w*layer.width))
-    target_h=max(1, round(h*layer.height))
-    scale=min(target_w/character.width,target_h/character.height)
-    cw=max(1,round(character.width*scale));ch=max(1,round(character.height*scale))
-    result=background.convert("RGBA")
-    result.alpha_composite(character.resize((cw,ch),Image.Resampling.LANCZOS),
-                           (round(w*layer.x-cw/2),round(h*layer.bottom-ch)))
-    return result.convert("RGB")
-
-
-def layer_report_path(path: Path) -> Path:
-    return path.with_suffix(".layout-result.json")
-
-
-def layer_report(path: Path) -> dict:
-    try:
-        return json.loads(layer_report_path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def longest_good_run(indices: list[int]) -> list[int]:
-    best, run = [], []
-    for index in indices:
-        if run and index != run[-1]+1:
-            if len(run)>len(best):
-                best=run
-            run=[]
-        run.append(index)
-    return run if len(run)>len(best) else best
-
-
-def compose_character_video(raw_path: Path, output: Path, metadata: Path):
-    from PIL import Image
-    if not LAYER_LOCK.acquire(blocking=False):
-        raise HTTPException(409, "本机正在处理另一段人物动画，请重新查询任务")
-    try:
-        if output.is_file():
-            return
-        data=json.loads(metadata.read_text(encoding="utf-8"))
-        layer=CharacterLayer.model_validate(data["layer"])
-        background=load_layer_image(layer.background)
-        first=load_layer_image(data["input"])
-        original=extract_character(first,layer.key_color)
-        # 不用 TemporaryDirectory：它在退出时调用 shutil.rmtree，会被本机沙箱的
-        # 批量删除守卫拦截并直接 SystemExit(1)，把整个控制台进程杀掉。
-        # 这里自己建目录、逐文件 unlink + rmdir，避开批量删除。
-        temp = tempfile.mkdtemp(dir=output.parent)
-        root=Path(temp); frames=root/"composed.rgb"; encoded=root/"final.mp4"
-        try:
-            # Preserve actual geometry; black padding itself was previously
-            # treated as foreground when the gateway returned non-square video.
-            run_ffmpeg(["-i",str(raw_path),"-map","0:v:0","-an","-t","4","-vf",
-                        "fps=30,scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2",
-                        "-frames:v","120","-threads","1",str(root/"frame-%03d.png")])
-            decoded=sorted(root.glob("frame-*.png"))
-            good=[]; errors={}
-            for i,p in enumerate(decoded):
-                try:
-                    with Image.open(p) as image:
-                        subject=extract_character(image,layer.key_color)
-                    relative=(subject.width/subject.height)/(original.width/original.height)
-                    if not .55 <= relative <= 1.8:
-                        raise HTTPException(422,"人物宽高比变化过大")
-                    # Keep the user-selected anchor and size; the H3 scale is irrelevant.
-                    place_character(background,subject,layer).save(root/f"good-{i:03d}.png")
-                    good.append(i)
-                except HTTPException as exc:
-                    msg=str(exc.detail)
-                    # Aggregate by cause instead of logging a full image or request.
-                    reason=msg.split("（")[0]
-                    errors[reason]=errors.get(reason,0)+1
-            if len(decoded)<31:
-                raise HTTPException(422,"H3 素材不足31帧，无法制作2秒往返循环；原始视频已保存")
-            best=longest_good_run(good)
-            if len(best)<31:
-                causes="；".join(f"{k} {v}帧" for k,v in errors.items())
-                raise HTTPException(422,f"抠像有效帧 {len(good)}/{len(decoded)}，最长连续有效段 {len(best)} 帧（至少31帧）；{causes}。原始视频已保存，请查看原始素材")
-            if len(good)==len(decoded) and len(decoded)>=105:
-                order=good
-            else:
-                # A continuous 1s+ usable segment is enough for the intended
-                # ping-pong MV. Never splice disjoint frames into a jump cut.
-                cycle=best+best[-2:0:-1]
-                order=[cycle[i%len(cycle)] for i in range(120)]
-            with frames.open("wb") as dst:
-                for i in order:
-                    with Image.open(root/f"good-{i:03d}.png") as img:
-                        dst.write(img.convert("RGB").tobytes())
-            run_ffmpeg(["-f","rawvideo","-pix_fmt","rgb24","-s",f"{background.width}x{background.height}",
-                        "-r","30","-i",str(frames),"-an","-c:v","libx264","-bf","0",
-                        "-preset","fast","-crf","18","-pix_fmt","yuv420p","-movflags","+faststart",str(encoded)])
-            report={"valid_frames":len(good),"total_frames":len(decoded),"longest_valid_run":len(best),
-                    "salvaged":len(order)!=len(decoded) or len(good)!=len(decoded),
-                    "duration":len(order)/30,"rejected":errors}
-            layer_report_path(output).write_text(json.dumps(report,ensure_ascii=False),encoding="utf-8")
-            os.replace(encoded,output)
-        finally:
-            cleanup_temp_dir(root)
-    finally:
-        LAYER_LOCK.release()
 
 
 def detect_black_borders(source: Path, start: float) -> str:
@@ -770,6 +520,19 @@ def mv_path(task_id: str) -> Path:
     return task_path(task_id).with_suffix(".mv.mp4")
 
 
+def cleanup_temp_dir(path: Path) -> None:
+    """逐文件清理临时目录，避开沙箱对 shutil.rmtree 的批量删除守卫。"""
+    try:
+        for child in path.iterdir():
+            try:
+                child.unlink()
+            except OSError:
+                pass
+        path.rmdir()
+    except OSError:
+        pass
+
+
 @router.post("/tasks/{task_id}/render")
 def render_mv(task_id: str, audio: UploadFile = File(...),
               start: float = Form(0, ge=0, le=2.5),
@@ -800,7 +563,7 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
                 raise HTTPException(400, "请选择完整翻唱音频")
             loop = root / "loop.mp4"
             output = root / "mv.mp4"
-            make_loop(source, loop, start, full_bleed=full_bleed and not layer_path(source).is_file())
+            make_loop(source, loop, start, full_bleed=full_bleed)
             # Measure decoded audio first: -shortest with a looping copied video
             # can overrun because of muxer buffering. Explicit duration prevents it.
             run_ffmpeg(["-i", str(input_audio), "-map", "0:a:0", "-t", "901",

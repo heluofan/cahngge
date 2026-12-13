@@ -4,20 +4,21 @@ const $ = id => document.getElementById(id);
 let task = "", ready = false, generation = 0, busy = false;
 let songFromCover = null, sourceReady = false, rendering = false;
 const base = "/local/video";
+async function parseResponse(response, stage) {
+  const raw=await response.text();
+  let data;
+  try { data=JSON.parse(raw); }
+  catch { throw new Error(stage+"：HTTP "+response.status+" · 接口未返回有效 JSON，请查看本机启动窗口日志"); }
+  if (!response.ok) throw new Error(stage+"：HTTP "+response.status+" · "+(typeof data.detail==="string"?data.detail:"接口请求失败"));
+  return data;
+}
 async function call(path, {method="GET", body, header, key, apiBase} = {}) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (header && key) headers[header] = key;
   if (apiBase) headers[header === "X-H3-Key" ? "X-H3-Base" : "X-Text-Base"] = apiBase;
   const response = await fetch(base + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
-  const contentType = response.headers.get("content-type") || "";
-  if (!contentType.includes("application/json")) {
-    const text = await response.text();
-    throw new Error(`本机服务返回了非 JSON 响应（HTTP ${response.status}）：${text.slice(0, 200) || "空响应"}。请查看本机控制台日志。`);
-  }
-  const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data));
-  return data;
+  return parseResponse(response, method+" "+path);
 }
 const status = message => { $("status").textContent = message; };
 const publishStatus = message => { $("publishStatus").textContent = message; };
@@ -125,7 +126,7 @@ const presets=[
   {id:"right-small",label:"右下 · 小",x:.82,h:.28},
   {id:"right-mid",label:"右下 · 中",x:.82,h:.43},
 ];
-let layoutRun=0, selectedPreset="midleft-small", selectedFrame="", selectedLayer=null, selectedMatte="", layoutBusy=false;
+let layoutRun=0, selectedPreset="midleft-small", selectedFrame="", layoutBusy=false;
 function canvasOf(w,h) { const c=document.createElement("canvas");c.width=w;c.height=h;return c; }
 function frameSize() {
   const [a,b]=$("ratio").value.split(":").map(Number);
@@ -176,22 +177,6 @@ function prepareCharacter(c) {
   cropped.getContext("2d").drawImage(c,x0,y0,cropped.width,cropped.height,0,0,cropped.width,cropped.height);
   return {image:cropped,warning:!transparent&&!removed?"人物图未检测到透明背景，请使用透明 PNG；当前预览可能出现人物图的矩形背景。":removed?"已尝试去除纯色背景，请检查预览边缘。":""};
 }
-function makeMatte(char){
-  const p=char.getContext("2d").getImageData(0,0,char.width,char.height).data;
-  const colors=[{name:"green",css:"#00ff00",count:0},{name:"magenta",css:"#ff00ff",count:0},{name:"blue",css:"#0000ff",count:0}];
-  for(let i=0;i<p.length;i+=4)if(p[i+3]>128){
-    const r=p[i],g=p[i+1],b=p[i+2];
-    if(g-Math.max(r,b)>30)colors[0].count++;
-    if(Math.min(r,b)-g>30)colors[1].count++;
-    if(b-Math.max(r,g)>30)colors[2].count++;
-  }
-  colors.sort((a,b)=>a.count-b.count);
-  const key=colors[0],c=canvasOf(768,768),ctx=c.getContext("2d",{alpha:false});
-  ctx.fillStyle=key.css;ctx.fillRect(0,0,768,768);
-  const z=Math.min(540/char.height,540/char.width),w=char.width*z,h=char.height*z;
-  ctx.drawImage(char,(768-w)/2,(768-h)/2,w,h);
-  return {uri:c.toDataURL("image/png"),key:key.name};
-}
 function makeFrame(bg,char,preset,w,h){
   const c=canvasOf(w,h),ctx=c.getContext("2d",{alpha:false});
   // Fill canvas by center cover, including source transparency.
@@ -200,13 +185,12 @@ function makeFrame(bg,char,preset,w,h){
   ctx.drawImage(bg,(w-bg.width*z)/2,(h-bg.height*z)/2,bg.width*z,bg.height*z);
   const ch=Math.min(h*preset.h,w*.85*char.height/char.width),cw=ch*char.width/char.height;
   const x=Math.max(0,Math.min(w-cw,w*preset.x-cw/2)),y=h*.94-ch;
-  const background=c.toDataURL("image/png");
   ctx.drawImage(char,x,y,cw,ch);
-  return {uri:c.toDataURL("image/jpeg",.93),layer:{background,x:(x+cw/2)/w,bottom:(y+ch)/h,height:ch/h,width:cw/w}};
+  return c.toDataURL("image/jpeg",.93);
 }
 async function refreshLayouts(){
   const run=++layoutRun,grid=$("layoutPresets"),preview=$("selectedLayoutPreview");
-  selectedFrame="";selectedLayer=null;selectedMatte="";layoutBusy=true;grid.replaceChildren();preview.hidden=true;
+  selectedFrame="";layoutBusy=true;grid.replaceChildren();preview.hidden=true;
   const c=$("character").files[0],b=$("background").files[0];
   if(!c||!b){layoutBusy=false;$("layoutStatus").textContent="请先上传人物和背景。";return;}
   $("layoutStatus").textContent="正在本地生成构图预览…";
@@ -214,12 +198,9 @@ async function refreshLayouts(){
     const [bg,source]=await Promise.all([decodeFile(b),decodeFile(c)]);
     if(run!==layoutRun)return;
     const {image,warning}=prepareCharacter(source),[w,h]=frameSize();
-    if(warning.startsWith("人物图未检测"))throw new Error("锁定构图需要透明人物图或可去除的纯色背景，请更换素材。");
-    const matte=makeMatte(image);
-    const frames=presets.map(p=>({p,...makeFrame(bg,image,p,w,h)}));
+    const frames=presets.map(p=>({p,uri:makeFrame(bg,image,p,w,h)}));
     const select=(entry)=>{
-      selectedPreset=entry.p.id;selectedFrame=entry.uri;selectedMatte=matte.uri;
-      selectedLayer={...entry.layer,key_color:matte.key,preview:entry.uri};
+      selectedPreset=entry.p.id;selectedFrame=entry.uri;
       preview.src=entry.uri;preview.hidden=false;
       for(const el of grid.querySelectorAll("button"))el.setAttribute("aria-pressed",String(el.dataset.preset===selectedPreset));
       $("layoutStatus").textContent="已选择："+entry.p.label+" · "+w+"×"+h+(warning?"；"+warning:"");
@@ -280,13 +261,10 @@ function readImage(file) {
   });
 }
 async function poll(id, run, connection) {
-  $("rawVideoLink").href=base+"/tasks/"+encodeURIComponent(id)+"/raw";
-  $("rawVideoLink").hidden=false;
   for (let i=0; i<240 && run===generation; i++) {
     const result = await call("/tasks/" + encodeURIComponent(id), connection);
     if (run!==generation) return;
-    const report=result.layout_report||{};
-    status("任务 " + id + " · " + result.status + (report.salvaged ? "；已用连续有效片段制作循环（有效 "+report.valid_frames+"/"+report.total_frames+" 帧，最长连续 "+report.longest_valid_run+" 帧）" : ""));
+    status("任务 " + id + " · " + result.status);
     if (result.ready) {
       const url = base + "/tasks/" + encodeURIComponent(id) + "/video";
       $("preview").src = url; $("preview").hidden = false;
@@ -307,18 +285,18 @@ $("generate").onclick = async () => {
   const duration = 4;
   if (files.some(f=>!f)) return status("请分别上传动漫人物和背景两张参考图");
   if (files.some(f=>!["image/jpeg","image/png","image/webp"].includes(f.type) || f.size>30*1024*1024) || files.reduce((sum,f)=>sum+f.size,0)>46*1024*1024) return status("图片格式或大小超限");
-  if (layoutBusy || !selectedFrame || !selectedLayer) return status("请先选择一张构图预设");
-  const frame=selectedMatte, layer=selectedLayer, ratio=$("ratio").value;
+  if (layoutBusy || !selectedFrame) return status("请先选择一张构图预设");
+  const frame=selectedFrame, ratio=$("ratio").value;
   const raw = $("prompt").value;
   if (!raw.trim()) return status("请填写视频描述");
-  setBusy(true); resetPreview(); $("rawVideoLink").hidden=true; task=""; const run = ++generation;
+  setBusy(true); resetPreview(); task=""; const run = ++generation;
   try {
     await ensureSaved();
     const connection = h3();
     let prompt = raw;
     if ($("useOptimize").checked) prompt = $("optimized").value.trim() || await optimize();
-    status("正在提交人物独立动画到 MiniMax-H3，原背景由本地锁定…");
-    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio,resolution:$("resolution").value,layout_mode:"character_layer",images:[frame],layer}});
+    status("正在将选中的人物＋背景完整构图作为唯一首帧提交 MiniMax-H3…");
+    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio,resolution:$("resolution").value,layout_mode:"first_frame",images:[frame]}});
     task = result.task_id; $("taskId").value = task;
     sessionStorage.setItem("cahngge.h3.task",task);
     await poll(task,run,connection);
@@ -356,8 +334,7 @@ $("render").onclick = async () => {
   try {
     $("renderStatus").textContent="本机正在循环拼接并合成歌曲…";
     const res=await fetch(base+"/tasks/"+encodeURIComponent(task)+"/render",{method:"POST",body});
-    const data=await res.json();
-    if (!res.ok) throw new Error(typeof data.detail==="string"?data.detail:JSON.stringify(data.detail));
+    const data=await parseResponse(res,"MV 合成");
     showMV(task,true);
     $("renderStatus").textContent="已合成：2秒循环 × 所选音频，"+data.audio_start.toFixed(2)+"–"+data.audio_end.toFixed(2)+" 秒，成品约 "+data.duration.toFixed(2)+" 秒。";
   } catch(e) { $("renderStatus").textContent=e.message+"；可调整起点并重试，不会再次调用 H3。"; }

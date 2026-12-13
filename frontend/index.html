@@ -242,7 +242,7 @@
 <p class="muted">填写你自己的 API 地址与 Key。视频固定 MiniMax-H3，地址支持兼容官方 H3 V2 的网关；文本模型需支持 OpenAI Chat Completions。关闭优化时无需填写文本配置。API 地址和模型名称保存在本机，Key 保存在系统凭据库，重新启动自动恢复。Key 输入框留空代表继续使用已保存的密钥；建议使用 HTTPS。</p><button id="saveVideoConfig" type="button" class="secondary">保存模型配置</button> <button id="clearH3Key" type="button" class="secondary">清除视频 Key</button> <button id="clearTextKey" type="button" class="secondary">清除文本 Key</button><p id="videoConfigStatus" role="status" aria-live="polite"></p></section>
 <section><h2>02 / 参考图和视频描述</h2>
 <div class="grid"><label>图1 · 动漫人物<input id="character" type="file" accept="image/jpeg,image/png,image/webp"><img id="characterPreview" class="refpreview" hidden></label><label>图2 · 背景<input id="background" type="file" accept="image/jpeg,image/png,image/webp"><img id="backgroundPreview" class="refpreview" hidden></label></div>
-<h3>选择构图预设</h3><p class="muted">上传两张图后自动生成构图预览，点击一张锁定。H3 只生成绿幕人物动画，人物大小按参考图来即可、允许被画面裁切；程序会抠出人物并按你选的构图缩放摆放到背景上。位置和比例在这里调，不用靠提示词让 H3 缩人。预览不调用付费模型。</p><div id="layoutPresets" class="layout-presets" role="group" aria-label="选择构图"></div><p id="layoutStatus" role="status" aria-live="polite">请先上传人物和背景。</p><img id="selectedLayoutPreview" alt="选定的视频首帧" hidden><label>人物动作提示词（背景及构图由本地锁定）<textarea id="prompt" rows="5" maxlength="6000" placeholder="例如：上半身随节奏轻轻摆动，嘴清晰张合。">人物大小比例与参考图一致，不要缩小；上半身随节奏轻微左右摆动，自然张嘴闭嘴像在唱歌；头和手保持基本静止；位置和构图后期调整，首尾姿态一致便于循环。</textarea></label>
+<h3>选择构图预设</h3><p class="muted">上传两张图后自动生成真实构图预览。点击一张作为 H3 唯一首帧，人物和背景一起发送，使用严格构图约束提示词。无需绿幕或视频抠像。建议人物使用透明背景 PNG，预览不调用付费模型。</p><div id="layoutPresets" class="layout-presets" role="group" aria-label="选择构图"></div><p id="layoutStatus" role="status" aria-live="polite">请先上传人物和背景。</p><img id="selectedLayoutPreview" alt="选定的视频首帧" hidden><label>视频提示词（描述动作，构图以选图为准）<textarea id="prompt" rows="5" maxlength="6000" placeholder="例如：人物轻微摇晃、自然张嘴闭嘴，背景和镜头静止。">严格要求根据这一张图片作为头帧生成视频，只让人物张嘴闭嘴唱歌，身体位置不要动，身体稍微摆动。严格按照要求做，不允许任何自作主张、自作聪明，除此以外不要有任何改动。背景、镜头、人物大小和位置完全保持不变。</textarea></label>
 <label class="check"><input id="useOptimize" type="checkbox">使用文本模型优化描述</label>
 <div id="optPanel" hidden><button id="optimize" class="secondary">优化描述</button><label>优化后的描述（可编辑）<textarea id="optimized" rows="5" maxlength="6000"></textarea></label></div>
 <div class="grid"><label>H3生成时长（最短）<input id="duration" value="4 秒" readonly></label>
@@ -251,7 +251,7 @@
 <p class="muted">默认 16:9 横屏，像 B 站普通横屏视频一样铺满画面。合成时检测稳定黑边并移除，必要时等比居中裁切为准确 16:9，不拉伸、不补黑边。其他画幅保持原样；平台播放器自身留边不由本程序控制。H3 素材只生成一次，最终使用你自己的完整翻唱音频。</p>
 <p class="muted">请使用有权使用的素材。点击生成会调用付费 H3 接口；未开启优化时不会请求文本模型。</p>
 <button id="generate">生成视频</button><div class="resume"><label>已有任务 ID<input id="taskId" placeholder="可恢复此前生成任务"></label><button id="resume" class="secondary">查询 / 恢复</button></div>
-<p id="status" role="status" aria-live="polite"></p><a id="rawVideoLink" target="_blank" rel="noopener" hidden>查看 H3 原始色幕素材（下载完成后可用）</a></section>
+<p id="status" role="status" aria-live="polite"></p></section>
 <section><h2>03 / 合成歌曲或选段</h2><label>完整翻唱音频<input id="song" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg"></label><p id="songInfo" class="muted">主页面翻唱完成后可自动带入音频，也可手动上传。</p><audio id="mvAudioPreview" controls preload="metadata" hidden></audio><div class="grid"><label>音频开始时间（秒）<input id="audioStart" type="number" min="0" step="0.1" value="0"></label><label>音频结束时间（秒，留空至歌曲末尾）<input id="audioEnd" type="number" min="0" step="0.1" placeholder="歌曲末尾"></label></div><p class="muted">可试听后输入开始与结束时间，例如 35 至 72 秒，只合成并发布选中的 37 秒，原始音频不变。</p><label>循环截取起点（秒）<input id="start" type="number" min="0" max="2.5" step="0.1" value="0"></label><p class="muted">从4秒素材取约1秒，正放＋倒放形成2秒无跳切往返动画；不保证动作完全自然。可调整截取起点，无需再次调用 H3。</p><video id="preview" controls playsinline hidden></video><label class="check"><input type="checkbox" id="fullBleed" checked>整首 MV 输出为无黑边 16:9（必要时居中裁切）</label><button id="render" disabled>循环并合成选定歌曲片段</button><p id="renderStatus" role="status"></p><h3>2秒循环预览</h3><video id="loopPreview" controls loop muted playsinline hidden></video><h3>待发布 MV（所选音频范围）</h3><video id="mvPreview" controls playsinline hidden></video><a id="download" download hidden>下载 MV MP4</a></section>
 <section><h2>04 / 抖音发布</h2><p class="muted">首次请在抖音开放平台申请代发权限并授权账户；本工具不会收集抖音密码或 Cookie。发布后平台可能需要审核。</p>
 <div class="grid"><label>抖音 Open ID<input id="openId" autocomplete="off"></label><label>抖音 Access Token<input id="douyinToken" type="password" autocomplete="off" placeholder="OAuth 授权后取得"></label></div>
@@ -420,7 +420,7 @@
     </section>
   </div>
 
-  <script src="./video.js?v=layer3"></script>
+  <script src="./video.js?v=strict-first-frame1"></script>
   <script src="./app.js"></script>
 </body>
 </html>
