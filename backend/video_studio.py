@@ -49,7 +49,6 @@ class Generation(Prompt):
     ratio: Literal["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"] = "9:16"
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=2, max_length=2)
-    generate_audio: Literal[False] = False
 
 
 class ModelSettings(BaseModel):
@@ -222,8 +221,10 @@ def h3_payload(req: Generation) -> dict:
         if not raw or len(raw) > 30 * 1024 * 1024:
             raise HTTPException(400, "参考图大小无效")
         content.append({"type": "image_url", "image_url": {"url": uri}, "role": "reference_image"})
+    # H3 只出画面，不生成音频；generate_audio 不是官方字段，部分网关会因
+    # 未列入白名单而返回 "Unlisted generation fields"，因此不要发给上游。
     payload = {"model": MODEL, "content": content, "duration": req.duration,
-               "ratio": req.ratio, "resolution": req.resolution, "generate_audio": req.generate_audio}
+               "ratio": req.ratio, "resolution": req.resolution}
     if len(json.dumps(payload, ensure_ascii=False).encode()) > 63 * 1024 * 1024:
         raise HTTPException(400, "参考图编码后请求过大，请缩小图片")
     return payload

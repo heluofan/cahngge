@@ -169,7 +169,7 @@ $("generate").onclick = async () => {
     let prompt = raw;
     if ($("useOptimize").checked) prompt = $("optimized").value.trim() || await optimize();
     status("正在提交 MiniMax-H3…");
-    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio:$("ratio").value,resolution:$("resolution").value,generate_audio:false,images:await Promise.all(files.map(readImage))}});
+    const result = await call("/generate",{method:"POST",...connection,body:{prompt,duration,ratio:$("ratio").value,resolution:$("resolution").value,images:await Promise.all(files.map(readImage))}});
     task = result.task_id; $("taskId").value = task;
     sessionStorage.setItem("cahngge.h3.task",task);
     await poll(task,run,connection);
