@@ -10,6 +10,11 @@ async function call(path, {method="GET", body, header, key, apiBase} = {}) {
   if (header && key) headers[header] = key;
   if (apiBase) headers[header === "X-H3-Key" ? "X-H3-Base" : "X-Text-Base"] = apiBase;
   const response = await fetch(base + path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    const text = await response.text();
+    throw new Error(`本机服务返回了非 JSON 响应（HTTP ${response.status}）：${text.slice(0, 200) || "空响应"}。请查看本机控制台日志。`);
+  }
   const data = await response.json();
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || data));
   return data;
