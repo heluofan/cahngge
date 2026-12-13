@@ -262,7 +262,7 @@ function currentGeneration() {
     throw new Error("请先选择一张构图预设，确认完整首帧已显示");
   const prompt=$("prompt").value;
   if (!prompt.trim()) throw new Error("请填写视频描述");
-  return {prompt,duration:4,ratio:$("ratio").value,resolution:$("resolution").value,
+  return {prompt,duration:Number($("duration").value)||8,ratio:$("ratio").value,resolution:$("resolution").value,
           layout_mode:"first_frame",images:[selectedFrame]};
 }
 function showH3Request(payload, snapshot, label) {
@@ -346,11 +346,11 @@ $("resume").onclick = async () => {
 function selectedVideoRange(){
   const start=Number($("start").value), end=Number($("videoEnd").value);
   const duration=$("preview").duration;
-  const max=Number.isFinite(duration)&&duration>0?Math.min(4,duration):4;
+  const max=Number.isFinite(duration)&&duration>0?Math.min(15,duration):15;
   const first=Math.floor(start*30+.5),last=Math.floor(end*30+.5);
   if($("start").value===""||$("videoEnd").value===""||
      !Number.isFinite(start)||!Number.isFinite(end)||start<0||end>max+.0001||
-     end<=start||last-first<3||last>120)
+     end<=start||last-first<3||last>450)
     throw new Error("请选择有效视频起止时间，至少约0.1秒且不能超过素材时长");
   return {start,end,mode:$("loopMode").value};
 }
@@ -362,7 +362,7 @@ function updateLoopInfo(){
   }catch(e){$("loopInfo").textContent=e.message;}
 }
 $("preview").onloadedmetadata=()=>{
-  const max=Math.min(4,$("preview").duration);
+  const max=Math.min(15,$("preview").duration);
   if(Number.isFinite(max)&&max>0){
     $("start").max=String(max);$("videoEnd").max=String(max);
     $("start").value="0";$("videoEnd").value=String(Math.floor(max*100)/100);
@@ -375,26 +375,51 @@ function updatePlayerTime(){
   const t=Number.isFinite(player.currentTime)?player.currentTime:0;
   $("playerTime").textContent=(Math.floor(t*100)/100).toFixed(2);
 }
+// 用整数刻度步进，避免浮点累积误差导致长按时卡住或跳步。
 function seekBy(delta){
   const player=$("preview");
   if(!sourceReady||!Number.isFinite(player.duration))return;
   player.pause();
-  const max=Number.isFinite(player.duration)?player.duration:4;
-  player.currentTime=Math.max(0,Math.min(max,Math.floor((player.currentTime+delta)*100)/100));
+  const max=Number.isFinite(player.duration)?player.duration:15;
+  const scale=100;                                  // 0.01 秒刻度
+  const ticks=Math.round(player.currentTime*scale);
+  const step=Math.round(delta*scale);
+  const next=Math.max(0,Math.min(Math.round(max*scale),ticks+step));
+  player.currentTime=next/scale;
   updatePlayerTime();
 }
 $("preview").addEventListener("timeupdate",updatePlayerTime);
 $("preview").addEventListener("seeked",updatePlayerTime);
-$("seekBack").onclick=()=>seekBy(-0.01);
-$("seekFwd").onclick=()=>seekBy(0.01);
-$("frameBack").onclick=()=>seekBy(-1/30);
-$("frameFwd").onclick=()=>seekBy(1/30);
+// 点按走一步，长按持续连发（先慢后快），松开/移出即停。
+function bindRepeat(button, delta){
+  const el=$(button);
+  let timer=null, holdTimer=null;
+  const stop=()=>{
+    if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}
+    if(timer){clearInterval(timer);timer=null;}
+  };
+  const fire=()=>seekBy(delta);
+  el.addEventListener("pointerdown",e=>{
+    e.preventDefault();
+    fire();
+    holdTimer=setTimeout(()=>{          // 450ms 后进入连发
+      timer=setInterval(fire,60);        // 约 16 步/秒
+    },450);
+  });
+  for(const ev of ["pointerup","pointercancel","pointerleave"]) el.addEventListener(ev,stop);
+  el.addEventListener("click",e=>e.preventDefault());
+  el.addEventListener("contextmenu",e=>e.preventDefault());
+}
+bindRepeat("seekBack",-0.01);
+bindRepeat("seekFwd",0.01);
+bindRepeat("frameBack",-1/30);
+bindRepeat("frameFwd",1/30);
 for(const id of ["start","videoEnd","loopMode"]) $(id).addEventListener("input",updateLoopInfo);
 for(const [button,field] of [["markVideoStart","start"],["markVideoEnd","videoEnd"]]){
   $(button).onclick=()=>{
     const player=$("preview");
     if(!sourceReady||!Number.isFinite(player.duration))return;
-    const time=Math.min(4,player.duration,player.currentTime);
+    const time=Math.min(15,player.duration,player.currentTime);
     $(field).value=(Math.floor(time*100)/100).toFixed(2);updatePlayerTime();updateLoopInfo();
   };
 }

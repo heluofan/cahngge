@@ -47,7 +47,7 @@ class OptimizePrompt(Prompt):
 
 class Generation(Prompt):
     model_config = ConfigDict(extra="forbid")
-    duration: StrictInt = Field(default=4, ge=4, le=4)
+    duration: StrictInt = Field(default=8, ge=4, le=15)
     ratio: Literal["16:9", "21:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
     resolution: Literal["768P", "2K"] = "768P"
     images: list[str] = Field(min_length=1, max_length=1)
@@ -460,6 +460,23 @@ def run_ffmpeg(args: list[str], timeout: int = 600) -> bytes:
     return result.stdout
 
 
+def probe_duration(source: Path) -> float:
+    """Return the clip length in seconds, clamped to the H3 range (4–15s)."""
+    try:
+        result = subprocess.run(
+            [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(source)],
+            capture_output=True, timeout=60)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return 4.0
+    text = result.stderr.decode("utf-8", "replace")
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if not match:
+        return 4.0
+    hours, minutes, seconds = match.groups()
+    total = int(hours)*3600 + int(minutes)*60 + float(seconds)
+    return max(1.0, min(15.0, total))
+
+
 def detect_black_borders(source: Path, start: float) -> str:
     """Detect stable symmetric near-black bars, not transient dark edges."""
     try:
@@ -493,26 +510,27 @@ def detect_black_borders(source: Path, start: float) -> str:
     return f"crop={w}:{h}:{x}:{y},"
 
 
-def loop_frames(start: float, end: float | None) -> tuple[int, int]:
-    # Half-open interval [start, end), quantized to 30fps. Preserve the old
-    # 31-frame selection for API callers that omit end.
-    if not math.isfinite(start) or start < 0 or start >= 4:
-        raise HTTPException(400, "视频开始时间必须在0–4秒内")
+def loop_frames(start: float, end: float | None, max_seconds: float = 15.0) -> tuple[int, int]:
+    # Half-open interval [start, end), quantized to 30fps. The upper bound follows
+    # the actual H3 clip length (4–15s), not a fixed 4s.
+    limit = max(1.0, min(15.0, max_seconds))
+    if not math.isfinite(start) or start < 0 or start >= limit:
+        raise HTTPException(400, f"视频开始时间必须在0–{limit:g}秒内")
     first = math.floor(start*30 + .5)
     if end is None:
-        last = first + 31
+        last = min(first + 31, math.floor(limit*30 + .5))
     else:
-        if not math.isfinite(end) or not start < end <= 4:
-            raise HTTPException(400, "视频结束时间必须大于开始时间且不超过4秒")
+        if not math.isfinite(end) or not start < end <= limit + .0001:
+            raise HTTPException(400, f"视频结束时间必须大于开始时间且不超过{limit:g}秒")
         last = math.floor(end*30 + .5)
-    if last > 120 or last-first < 3:
-        raise HTTPException(400, "视频片段至少需要3帧（约0.1秒），且不能超过4秒")
+    if last - first < 3:
+        raise HTTPException(400, "视频片段至少需要3帧（约0.1秒）")
     return first, last
 
 
 def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True,
               end: float | None = None, mode: Literal["repeat", "pingpong"] = "pingpong") -> float:
-    first,last = loop_frames(start,end)
+    first,last = loop_frames(start, end, probe_duration(source))
     n = last-first
     if mode not in ("repeat","pingpong"):
         raise HTTPException(400, "无效循环模式")
@@ -567,8 +585,8 @@ def cleanup_temp_dir(path: Path) -> None:
 
 @router.post("/tasks/{task_id}/render")
 def render_mv(task_id: str, audio: UploadFile = File(...),
-              start: float = Form(0, ge=0, lt=4),
-              video_end: float | None = Form(None, gt=0, le=4),
+              start: float = Form(0, ge=0, le=15),
+              video_end: float | None = Form(None, gt=0, le=15),
               loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
               full_bleed: bool = Form(True),
               audio_start: float = Form(0, ge=0, le=900),
@@ -631,14 +649,14 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
 
 
 @router.post("/tasks/{task_id}/preview-loop")
-def preview_loop(task_id: str, start: float = Form(..., ge=0, lt=4),
-                 video_end: float = Form(..., gt=0, le=4),
+def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
+                 video_end: float = Form(..., gt=0, le=15),
                  loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
                  full_bleed: bool = Form(True)):
     source = task_path(task_id)
     if not source.is_file():
         raise HTTPException(404, "请先生成或恢复H3素材")
-    loop_frames(start, video_end)
+    loop_frames(start, video_end, probe_duration(source))
     if not RENDER_LOCK.acquire(blocking=False):
         raise HTTPException(409, "本机正在合成，请稍后重试")
     try:
