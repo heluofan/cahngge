@@ -513,3 +513,9 @@ input[type=range] { width: 100%; margin: 17px 0 8px; accent-color: var(--pink); 
 .overlay-opacity { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); }
 .overlay-opacity input[type=range] { width:110px; }
 .overlay-opacity b { color:var(--pink); font-variant-numeric:tabular-nums; min-width:34px; }
+.speed-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:8px 0; }
+.speed-controls .frame-label { font-size:11px; color:var(--muted); margin-right:4px; }
+.speed-controls button { padding:5px 9px; font-size:11px; }
+.speed-controls button.active { border-color:var(--pink); color:var(--pink); }
+.speed-field { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); margin:0; }
+.speed-field input { width:88px; padding:5px 8px; font-size:12px; }

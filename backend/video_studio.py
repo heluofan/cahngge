@@ -532,11 +532,14 @@ def loop_frames(start: float, end: float | None, max_seconds: float = 15.0) -> t
 
 
 def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True,
-              end: float | None = None, mode: Literal["repeat", "pingpong"] = "pingpong") -> float:
+              end: float | None = None, mode: Literal["repeat", "pingpong"] = "pingpong",
+              speed: float = 1.0) -> float:
     first,last = loop_frames(start, end, probe_duration(source))
     n = last-first
     if mode not in ("repeat","pingpong"):
         raise HTTPException(400, "无效循环模式")
+    if not math.isfinite(speed) or speed < 0.25 or speed > 4:
+        raise HTTPException(400, "变速倍数必须在0.25–4之间")
     # Reverse only interior frames to avoid duplicating turning points.
     geometry = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,"
     if full_bleed:
@@ -552,17 +555,30 @@ def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True,
     if mode == "pingpong":
         graph = (prefix + "split[f][r];"
                  f"[r]reverse,trim=start_frame=1:end_frame={n-1},setpts=PTS-STARTPTS[b];"
-                 "[f][b]concat=n=2:v=1:a=0,settb=1/30,setpts=N[out]")
-        expected = 2*n-2
+                 "[f][b]concat=n=2:v=1:a=0,settb=1/30,setpts=N[seq]")
+        frames = 2*n-2
     else:
-        graph = prefix + "settb=1/30,setpts=N[out]"
-        expected = n
+        graph = prefix + "settb=1/30,setpts=N[seq]"
+        frames = n
+    # 变速：慢放（speed<1）把每帧 PTS 拉开、由 fps=30 补帧；快放（speed>1）压紧
+    # PTS，多余帧被丢弃。fps 重采样在边界上可能少一帧，用 tpad 补一帧再用 trim
+    # 精确截到 round(帧数/速度)，这样输出时长和用户填的目标时长严格一致。
+    if abs(speed-1.0) < 1e-6:
+        graph += ";[seq]null[out]"
+        expected = frames
+    else:
+        factor = 1.0/speed
+        expected = max(1, round(frames*factor))
+        graph += (f";[seq]setpts=N*{factor:.6f},fps=30,"
+                  f"tpad=stop_mode=clone:stop_duration=0.034,"
+                  f"trim=end_frame={expected},settb=1/30,setpts=N[out]")
     progress = run_ffmpeg(["-i", str(source),
                 "-filter_complex", graph, "-map", "[out]", "-an",
                 "-c:v", "libx264", "-bf", "0", "-preset", "fast", "-crf", "19",
                 "-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart",
                 "-progress", "pipe:1", "-nostats", str(output)])
     counts = re.findall(rb"(?m)^frame=\s*(\d+)", progress)
+    # tpad 最多补 1 帧，所以素材真的短了（差 2 帧以上）仍然会在这里失败。
     if not counts or int(counts[-1]) != expected:
         output.unlink(missing_ok=True)
         raise HTTPException(422, "素材实际帧数不足或循环帧数异常，请缩短视频结束时间")
@@ -592,6 +608,7 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
               video_end: float | None = Form(None, gt=0, le=15),
               loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
               full_bleed: bool = Form(True),
+              speed: float = Form(1.0, ge=0.25, le=4),
               audio_start: float = Form(0, ge=0, le=900),
               audio_end: float | None = Form(None, gt=0, le=900)):
     source = task_path(task_id)
@@ -618,7 +635,8 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
                 raise HTTPException(400, "请选择完整翻唱音频")
             loop = root / "loop.mp4"
             output = root / "mv.mp4"
-            loop_duration = make_loop(source, loop, start, full_bleed=full_bleed, end=video_end, mode=loop_mode)
+            loop_duration = make_loop(source, loop, start, full_bleed=full_bleed, end=video_end,
+                                      mode=loop_mode, speed=speed)
             # Measure decoded audio first: -shortest with a looping copied video
             # can overrun because of muxer buffering. Explicit duration prevents it.
             run_ffmpeg(["-i", str(input_audio), "-map", "0:a:0", "-t", "901",
@@ -642,7 +660,8 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
             os.replace(output, final)
             result = {"ready": True, "duration": clip_duration, "source_duration": seconds,
                       "audio_start": audio_start, "audio_end": end, "loop_duration": loop_duration,
-                      "video_start": start, "video_end": video_end, "loop_mode": loop_mode}
+                      "video_start": start, "video_end": video_end, "loop_mode": loop_mode,
+                      "speed": speed}
         finally:
             cleanup_temp_dir(root)
         return result
@@ -655,7 +674,8 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
 def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
                  video_end: float = Form(..., gt=0, le=15),
                  loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
-                 full_bleed: bool = Form(True)):
+                 full_bleed: bool = Form(True),
+                 speed: float = Form(1.0, ge=0.25, le=4)):
     source = task_path(task_id)
     if not source.is_file():
         raise HTTPException(404, "请先生成或恢复H3素材")
@@ -667,10 +687,10 @@ def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
         try:
             output = root / "preview.mp4"
             duration = make_loop(source, output, start, full_bleed=full_bleed,
-                                 end=video_end, mode=loop_mode)
+                                 end=video_end, mode=loop_mode, speed=speed)
             os.replace(output, source.with_suffix(".loop-preview.mp4"))
             return {"loop_duration": duration, "video_start": start,
-                    "video_end": video_end, "loop_mode": loop_mode}
+                    "video_end": video_end, "loop_mode": loop_mode, "speed": speed}
         finally:
             cleanup_temp_dir(root)
     finally:

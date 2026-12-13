@@ -451,11 +451,48 @@ function selectedVideoRange(){
     throw new Error("请选择有效视频起止时间，至少约0.1秒且不能超过素材时长");
   return {start,end,mode:$("loopMode").value};
 }
-function updateLoopInfo(){
+// 变速：0.5 = 慢放一倍时长，2 = 快放一半时长。倍速是唯一真值，
+// 目标时长只是同一件事的另一种填法（base / speed）。
+let loopSpeed = 1;
+function clampSpeed(v){
+  const n=Number(v);
+  if(!Number.isFinite(n)||n<=0) return 1;
+  return Math.round(Math.max(0.25,Math.min(4,n))*1000)/1000;
+}
+// 原速区间时长：segment = 所选片段本身（用户心里的"那段"），
+// loop = 加上往返镜像后的实际循环长度。变速换算用 segment，符合"1s 变 1.5s"的直觉。
+function rangeSeconds(){
   try{
     const {start,end,mode}=selectedVideoRange();
     const n=Math.floor(end*30+.5)-Math.floor(start*30+.5);
-    $("loopInfo").textContent="截取 "+start.toFixed(2)+"–"+end.toFixed(2)+" 秒 · 循环时长约 "+((mode==="pingpong"?2*n-2:n)/30).toFixed(2)+" 秒";
+    return {segment:n/30, loop:(mode==="pingpong"?2*n-2:n)/30, mode};
+  }catch(e){ return null; }
+}
+function paintSpeed(keepTarget){
+  const info=rangeSeconds();
+  $("speed").value=String(Math.round(loopSpeed*100)/100);
+  if(info&&!keepTarget) $("targetDur").value=(info.segment/loopSpeed).toFixed(2);
+  for(const b of document.querySelectorAll(".speed-controls button[data-speed]"))
+    b.classList.toggle("active",Math.abs(clampSpeed(b.dataset.speed)-loopSpeed)<0.001);
+  $("preview").playbackRate=loopSpeed;
+}
+function setSpeed(value,keepTarget){
+  loopSpeed=clampSpeed(value);
+  paintSpeed(keepTarget);
+  updateLoopInfo();
+}
+function updateLoopInfo(){
+  try{
+    const info=rangeSeconds();
+    if(!info) throw new Error("请选择素材的开始和结束时间");
+    const {start,end}=selectedVideoRange();
+    const seg=info.segment/loopSpeed;
+    const tail=info.mode==="pingpong"
+      ? "，往返循环 "+(info.loop/loopSpeed).toFixed(2)+" 秒"
+      : "";
+    $("loopInfo").textContent="截取 "+start.toFixed(2)+"–"+end.toFixed(2)+" 秒 · 片段原速 "+
+      info.segment.toFixed(2)+" 秒 · 变速 "+loopSpeed.toFixed(2)+"x → 片段 "+seg.toFixed(2)+" 秒"+tail;
+    paintSpeed(false);
   }catch(e){$("loopInfo").textContent=e.message;}
 }
 $("preview").onloadedmetadata=()=>{
@@ -508,6 +545,54 @@ $("overlayOpacity").oninput=()=>{
 };
 $("preview").addEventListener("timeupdate",updatePlayerTime);
 $("preview").addEventListener("seeked",updatePlayerTime);
+// 默认直接循环所选区间：播放时用 rAF 盯住结束点，到点立刻回跳开始点，
+// 不用点服务器预览就能看接缝。暂停时不做限制，方便逐帧检查区间外画面。
+let loopWatch=0;
+function rangeBounds(){
+  const v=$("preview");
+  if(!Number.isFinite(v.duration)||v.duration<=0) return null;
+  const a=Number($("start").value), b=Number($("videoEnd").value);
+  const lo=Number.isFinite(a)&&a>=0?Math.min(a,v.duration):0;
+  const hi=Number.isFinite(b)&&b>lo?Math.min(b,v.duration):v.duration;
+  return {lo,hi};
+}
+function watchPreviewLoop(){
+  cancelAnimationFrame(loopWatch);
+  const tick=()=>{
+    const v=$("preview");
+    if(v.paused||v.ended){loopWatch=0;return;}
+    const r=rangeBounds();
+    if(r&&v.currentTime>=r.hi-0.005) v.currentTime=r.lo;
+    loopWatch=requestAnimationFrame(tick);
+  };
+  loopWatch=requestAnimationFrame(tick);
+}
+$("preview").addEventListener("play",watchPreviewLoop);
+$("preview").addEventListener("ended",()=>{
+  const r=rangeBounds();
+  if(!r) return;
+  $("preview").currentTime=r.lo;
+  $("preview").play().catch(()=>{});
+});
+// 变速控件：倍速与目标时长互为换算，倍速为真值。
+$("speed").addEventListener("input",()=>{
+  const raw=Number($("speed").value);
+  if(!Number.isFinite(raw)||raw<0.25||raw>4) return;  // 正在输入，先不纠正
+  setSpeed(raw,false);
+});
+$("speed").addEventListener("change",()=>setSpeed($("speed").value,false));
+$("targetDur").addEventListener("input",()=>{
+  const info=rangeSeconds(), t=Number($("targetDur").value);
+  if(!info||!Number.isFinite(t)||t<=0) return;
+  setSpeed(info.segment/t,true);
+});
+$("targetDur").addEventListener("change",()=>{
+  const info=rangeSeconds(), t=Number($("targetDur").value);
+  if(!info||!Number.isFinite(t)||t<=0) return;
+  setSpeed(info.segment/t,false);
+});
+for(const b of document.querySelectorAll(".speed-controls button[data-speed]"))
+  b.onclick=()=>setSpeed(b.dataset.speed,false);
 // 点按走一步，长按持续连发（先慢后快），松开/移出即停。
 function bindRepeat(button, delta){
   const el=$(button);
@@ -545,6 +630,7 @@ function loopForm(range){
   const body=new FormData();
   body.append("start",String(range.start));body.append("video_end",String(range.end));
   body.append("loop_mode",range.mode);body.append("full_bleed",String($("fullBleed").checked));
+  body.append("speed",String(loopSpeed));
   return body;
 }
 $("previewLoop").onclick=async()=>{
@@ -562,7 +648,7 @@ $("previewLoop").onclick=async()=>{
     $("loopPreview").src=base+"/tasks/"+encodeURIComponent(id)+"/loop-preview?v="+Date.now();
     $("loopPreview").hidden=false;
     $("loopPreview").play().catch(()=>{});
-    $("renderStatus").textContent="循环预览完成："+result.loop_duration.toFixed(2)+" 秒。尚未更改已合成的 MV。";
+    $("renderStatus").textContent="循环预览完成："+result.loop_duration.toFixed(2)+" 秒（变速 "+loopSpeed.toFixed(2)+"x）。尚未更改已合成的 MV。";
   }catch(e){$("renderStatus").textContent=e.message;}
   finally{
     rendering=false;$("previewLoop").disabled=false;$("render").disabled=!sourceReady||!canRenderSource;

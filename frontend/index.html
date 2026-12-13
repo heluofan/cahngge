@@ -285,7 +285,17 @@ When uncertain, keep the image completely still rather than introduce any additi
   <button id="frameFwd" type="button" class="secondary" title="前进 1 帧 (1/30 秒)">+1帧</button>
   <button id="markVideoStart" type="button" class="secondary">当前位置设为开始</button>
   <button id="markVideoEnd" type="button" class="secondary">当前位置设为结束</button>
-</div><label>循环方式<select id="loopMode"><option value="repeat">直接重复（首尾相近时推荐）</option><option value="pingpong" selected>往返循环（正放＋倒放）</option></select></label><p id="loopInfo" class="muted">请选择素材的开始和结束时间。</p><p class="muted">视频区间独立于音频区间。按30帧/秒对齐，不再固定截取1秒。先免费预览循环，满意后再合成音频；无需再次调用 H3。</p><button id="previewLoop" type="button" class="secondary" disabled>预览选定区间循环（免费）</button><label class="check"><input type="checkbox" id="fullBleed" checked>整首 MV 输出为无黑边 16:9（必要时居中裁切）</label><button id="render" disabled>循环并合成选定歌曲片段</button><p id="renderStatus" role="status"></p><h3>选定区间循环预览</h3><video id="loopPreview" controls loop muted playsinline hidden></video><h3>待发布 MV（所选音频范围）</h3><video id="mvPreview" controls playsinline hidden></video><a id="download" download hidden>下载 MV MP4</a></section>
+</div><label>循环方式<select id="loopMode"><option value="repeat">直接重复（首尾相近时推荐）</option><option value="pingpong" selected>往返循环（正放＋倒放）</option></select></label>
+<div class="speed-controls" role="group" aria-label="循环变速">
+  <span class="frame-label">变速</span>
+  <button type="button" class="secondary" data-speed="0.5">0.5x</button>
+  <button type="button" class="secondary" data-speed="0.67">0.67x</button>
+  <button type="button" class="secondary" data-speed="1">1x</button>
+  <button type="button" class="secondary" data-speed="1.5">1.5x</button>
+  <button type="button" class="secondary" data-speed="2">2x</button>
+  <label class="speed-field">倍速<input id="speed" type="number" min="0.25" max="4" step="0.05" value="1"></label>
+  <label class="speed-field">或目标时长<input id="targetDur" type="number" min="0.1" max="60" step="0.05" placeholder="秒"></label>
+</div><p id="loopInfo" class="muted">请选择素材的开始和结束时间。</p><p class="muted">视频区间独立于音频区间。按30帧/秒对齐，不再固定截取1秒。素材播放器默认自动循环所选区间，循环接缝满意后再合成音频；无需再次调用 H3。变速（倍速小于1为慢放）同时作用于循环预览和最终成品，例如原区间1.00秒改成0.67x即输出1.50秒。</p><button id="previewLoop" type="button" class="secondary" disabled>预览选定区间循环（免费）</button><label class="check"><input type="checkbox" id="fullBleed" checked>整首 MV 输出为无黑边 16:9（必要时居中裁切）</label><button id="render" disabled>循环并合成选定歌曲片段</button><p id="renderStatus" role="status"></p><h3>选定区间循环预览</h3><video id="loopPreview" controls loop muted playsinline hidden></video><h3>待发布 MV（所选音频范围）</h3><video id="mvPreview" controls playsinline hidden></video><a id="download" download hidden>下载 MV MP4</a></section>
 <section><h2>04 / 抖音发布</h2><p class="muted">首次请在抖音开放平台申请代发权限并授权账户；本工具不会收集抖音密码或 Cookie。发布后平台可能需要审核。</p>
 <div class="grid"><label>抖音 Open ID<input id="openId" autocomplete="off"></label><label>抖音 Access Token<input id="douyinToken" type="password" autocomplete="off" placeholder="OAuth 授权后取得"></label></div>
 <p class="muted">抖音 Open ID 和 Access Token 自动保存，下次启动直接恢复；Token 留空表示使用当前账号已保存的凭据。过期后填写新 Token 即可。</p><button id="saveDouyinConfig" class="secondary" type="button">保存抖音账号</button> <button id="clearDouyinToken" class="secondary" type="button">清除当前账号 Token</button><p id="douyinConfigStatus" role="status" aria-live="polite"></p>
