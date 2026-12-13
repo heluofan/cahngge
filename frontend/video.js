@@ -485,6 +485,27 @@ function seekBy(delta){
   player.currentTime=next/scale;
   updatePlayerTime();
 }
+// 参考帧叠加：把某一帧固定成半透明图片盖在视频上，用来检查漂移/缩放。
+function pinCurrentFrame(){
+  const v=$("preview");
+  if(!v.videoWidth || !Number.isFinite(v.duration)) return status("请先生成或恢复 H3 素材");
+  try{
+    const c=document.createElement("canvas");
+    c.width=v.videoWidth; c.height=v.videoHeight;
+    c.getContext("2d").drawImage(v,0,0);
+    $("frameOverlay").src=c.toDataURL("image/png");
+    $("frameOverlay").hidden=false;
+    const t=(Math.floor(v.currentTime*100)/100).toFixed(2);
+    status("已固定 "+t+"s 画面为参考帧，调透明度对比后续帧的漂移。");
+  }catch(e){ status("固定参考帧失败："+e.message); }
+}
+$("pinFrame").onclick=pinCurrentFrame;
+$("clearFrame").onclick=()=>{ $("frameOverlay").hidden=true; $("frameOverlay").removeAttribute("src"); };
+$("overlayOpacity").oninput=()=>{
+  const v=Number($("overlayOpacity").value);
+  $("frameOverlay").style.opacity=String(Math.max(0,Math.min(100,v))/100);
+  $("overlayOpacityValue").textContent=v+"%";
+};
 $("preview").addEventListener("timeupdate",updatePlayerTime);
 $("preview").addEventListener("seeked",updatePlayerTime);
 // 点按走一步，长按持续连发（先慢后快），松开/移出即停。

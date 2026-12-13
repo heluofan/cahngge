@@ -268,7 +268,16 @@ When uncertain, keep the image completely still rather than introduce any additi
 <button id="generate">生成视频</button>
 <section id="candidates" hidden><h3>候选视频 · 点击选用最好的一个</h3><p id="candidateStatus" class="muted"></p><div id="candidateGrid" class="candidate-grid"></div></section><div class="resume"><label>任务 ID（仅用于查询某次结果）<input id="taskId" placeholder="粘贴任务 ID 查询进度"></label><button id="resume" class="secondary">查询该任务</button></div>
 <p id="status" role="status" aria-live="polite"></p></section>
-<section><h2>03 / 合成歌曲或选段</h2><label>完整翻唱音频<input id="song" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg"></label><p id="songInfo" class="muted">主页面翻唱完成后可自动带入音频，也可手动上传。</p><audio id="mvAudioPreview" controls preload="metadata" hidden></audio><div class="grid"><label>音频开始时间（秒）<input id="audioStart" type="number" min="0" step="0.01" value="0"></label><label>音频结束时间（秒，留空至歌曲末尾）<input id="audioEnd" type="number" min="0" step="0.01" placeholder="歌曲末尾"></label></div><p class="muted">可试听后输入开始与结束时间，例如 35 至 72 秒，只合成并发布选中的 37 秒，原始音频不变。</p><h3>H3 原始素材 · 选择循环区间</h3><video id="preview" controls playsinline hidden></video><div class="grid"><label>视频开始时间（秒）<input id="start" type="number" min="0" max="15" step="0.01" value="0"></label><label>视频结束时间（秒）<input id="videoEnd" type="number" min="0.1" max="15" step="0.01" value="4"></label></div><div class="frame-controls" role="group" aria-label="逐 0.01 秒定位">
+<section><h2>03 / 合成歌曲或选段</h2><label>完整翻唱音频<input id="song" type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg"></label><p id="songInfo" class="muted">主页面翻唱完成后可自动带入音频，也可手动上传。</p><audio id="mvAudioPreview" controls preload="metadata" hidden></audio><div class="grid"><label>音频开始时间（秒）<input id="audioStart" type="number" min="0" step="0.01" value="0"></label><label>音频结束时间（秒，留空至歌曲末尾）<input id="audioEnd" type="number" min="0" step="0.01" placeholder="歌曲末尾"></label></div><p class="muted">可试听后输入开始与结束时间，例如 35 至 72 秒，只合成并发布选中的 37 秒，原始音频不变。</p><h3>H3 原始素材 · 选择循环区间</h3><div class="preview-stack">
+<video id="preview" controls playsinline hidden></video>
+<img id="frameOverlay" class="frame-overlay" alt="参考帧叠加" hidden>
+</div>
+<div class="overlay-controls" role="group" aria-label="参考帧透明度叠加">
+<span class="frame-label">参考帧叠加</span>
+<button id="pinFrame" type="button" class="secondary" title="把当前画面固定为参考帧">固定当前帧</button>
+<label class="overlay-opacity">透明度 <input id="overlayOpacity" type="range" min="0" max="100" step="5" value="30"><b id="overlayOpacityValue">30%</b></label>
+<button id="clearFrame" type="button" class="secondary">关闭叠加</button>
+</div><div class="grid"><label>视频开始时间（秒）<input id="start" type="number" min="0" max="15" step="0.01" value="0"></label><label>视频结束时间（秒）<input id="videoEnd" type="number" min="0.1" max="15" step="0.01" value="4"></label></div><div class="frame-controls" role="group" aria-label="逐 0.01 秒定位">
   <span class="frame-label">精确定位 <b id="playerTime">0.00</b>s</span>
   <button id="seekBack" type="button" class="secondary" title="后退 0.01 秒">−0.01</button>
   <button id="seekFwd" type="button" class="secondary" title="前进 0.01 秒">+0.01</button>
