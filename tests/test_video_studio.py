@@ -30,6 +30,25 @@ class VideoTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):
             v.h3_payload(v.Generation(prompt="test", images=[IMAGE]))
 
+    def test_character_layer_payload_and_fixed_placement(self):
+        from PIL import Image, ImageDraw
+        bg=Image.new("RGB",(640,360),(33,44,55))
+        matte=Image.new("RGB",(768,768),(0,255,0))
+        ImageDraw.Draw(matte).rectangle((280,150,480,650),fill=(220,180,170))
+        layer=v.CharacterLayer(background=IMAGE,preview=IMAGE,key_color="green",x=.66,bottom=.94,height=.43,width=.16)
+        p=v.h3_payload(v.Generation(prompt="唱歌",images=[IMAGE],layout_mode="character_layer",layer=layer))
+        self.assertEqual(p["ratio"],"adaptive")
+        self.assertEqual(p["content"][1]["role"],"first_frame")
+        self.assertEqual(len(p["content"]),2)
+        subject=v.extract_character(matte,"green")
+        out=v.place_character(bg,subject,layer)
+        self.assertEqual(out.size,bg.size)
+        self.assertEqual(out.getpixel((0,0)),(33,44,55))
+        self.assertEqual(out.getpixel((320,180)),(33,44,55))
+        self.assertEqual(out.getpixel((422,280)),(220,180,170))
+        with self.assertRaises(HTTPException):
+            v.extract_character(Image.new("RGB",(768,768),(33,44,55)),"green")
+
     def test_explicit_aspect_ratios(self):
         for ratio in ("16:9", "21:9", "4:3", "1:1", "3:4", "9:16"):
             p = v.h3_payload(v.Generation(prompt="test", images=[IMAGE, IMAGE], ratio=ratio))
