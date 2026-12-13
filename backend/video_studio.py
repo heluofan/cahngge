@@ -31,6 +31,9 @@ STORE = Path(os.getenv("CAHNGGE_VIDEO_DIR", str(Path.home() / ".cahngge" / "vide
 MAX_VIDEO = 128 * 1024 * 1024
 MAX_AUDIO = 250 * 1024 * 1024
 MAX_MV = 512 * 1024 * 1024
+MAX_SOURCE = 512 * 1024 * 1024
+# H3 素材最长 15 秒；本地视频可以更长，循环区间上限放宽到 120 秒。
+MAX_LOOP_SECONDS = 120.0
 RENDER_LOCK = threading.Lock()
 SETTINGS_PATH = Path(os.getenv("CAHNGGE_VIDEO_SETTINGS", str(Path.home() / ".cahngge" / "video-settings.json")))
 SETTINGS_LOCK = threading.RLock()
@@ -418,10 +421,60 @@ async def save_video(url: str, destination: Path):
             tmp.unlink(missing_ok=True)
 
 
+@router.post("/sources")
+def upload_source(video: UploadFile = File(...)):
+    """把本机视频变成可循环素材，后续与 H3 结果走完全相同的渲染链路。"""
+    STORE.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(dir=STORE))
+    try:
+        raw = root / "upload"
+        total = 0
+        with raw.open("wb") as f:
+            while chunk := video.file.read(1024 * 1024):
+                total += len(chunk)
+                if total > MAX_SOURCE:
+                    raise HTTPException(413, "视频超过 512 MB，请先裁剪或压缩再上传")
+                f.write(chunk)
+        if not total:
+            raise HTTPException(400, "请选择一个视频文件")
+        duration, _, _ = media_probe(raw)
+        if duration < 0.2:
+            raise HTTPException(400, "视频太短，至少需要 0.2 秒")
+        source_id = "local_" + os.urandom(6).hex()
+        output = STORE / (source_id + ".mp4")
+        # 先无损转封装（秒级），容器或编码不兼容再退回重编码。
+        try:
+            run_ffmpeg(["-i", str(raw), "-map", "0:v:0", "-an", "-c:v", "copy",
+                        "-movflags", "+faststart", str(output)], timeout=300)
+        except HTTPException:
+            run_ffmpeg(["-i", str(raw), "-map", "0:v:0", "-an", "-c:v", "libx264",
+                        "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                        "-movflags", "+faststart", str(output)], timeout=1800)
+        if not output.is_file() or output.stat().st_size == 0:
+            raise HTTPException(422, "视频转换失败，请换一个文件")
+        duration, width, height = media_probe(output)
+        info = {"task_id": source_id, "name": (video.filename or "本地视频")[-120:],
+                "duration": round(duration, 3), "width": width, "height": height}
+        (STORE / (source_id + ".source.json")).write_text(
+            json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        return info
+    finally:
+        video.file.close()
+        cleanup_temp_dir(root)
+
+
 @router.get("/tasks/{task_id}")
 async def status(task_id: str, x_h3_key: Annotated[str | None, Header()] = None,
                  x_h3_base: Annotated[str | None, Header()] = None):
     path = task_path(task_id)
+    if task_id.startswith("local_"):
+        # 本地素材没有上游任务，直接读本机文件，避免拿 local_ id 去查 H3 报 401。
+        if not path.is_file():
+            raise HTTPException(404, "本地素材已不存在，请重新选择视频")
+        return {"task_id": task_id, "status": "succeeded", "duration": probe_duration(path),
+                "error": None, "ready": True,
+                "publish_state": publish_state(mv_path(task_id)),
+                "mv_ready": mv_path(task_id).is_file()}
     endpoint = x_h3_base or read_settings()["h3_base"]
     key = resolve_model_key("h3", x_h3_key, endpoint)
     data = await upstream("GET", api_base(endpoint, H3, "h3") + "/query/video_generation/" + task_id,
@@ -474,7 +527,7 @@ def run_ffmpeg(args: list[str], timeout: int = 600) -> bytes:
 
 
 def probe_duration(source: Path) -> float:
-    """Return the clip length in seconds, clamped to the H3 range (4–15s)."""
+    """Return the clip length in seconds, clamped to the loopable range."""
     try:
         result = subprocess.run(
             [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(source)],
@@ -487,7 +540,28 @@ def probe_duration(source: Path) -> float:
         return 4.0
     hours, minutes, seconds = match.groups()
     total = int(hours)*3600 + int(minutes)*60 + float(seconds)
-    return max(1.0, min(15.0, total))
+    return max(0.2, min(MAX_LOOP_SECONDS, total))
+
+
+def media_probe(source: Path) -> tuple[float, int, int]:
+    """Return (duration, width, height) of the first video stream, unclamped."""
+    try:
+        result = subprocess.run(
+            [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(source)],
+            capture_output=True, timeout=120)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(500, "本机 FFmpeg 不可用或读取超时") from exc
+    text = result.stderr.decode("utf-8", "replace")
+    if "Video:" not in text:
+        raise HTTPException(400, "这个文件里没有视频画面，请换一个视频")
+    match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", text)
+    if not match:
+        raise HTTPException(400, "无法读取视频时长，文件可能已损坏")
+    total = int(match.group(1))*3600 + int(match.group(2))*60 + float(match.group(3))
+    size = re.search(r",\s*(\d{2,5})x(\d{2,5})", text)
+    width = int(size.group(1)) if size else 0
+    height = int(size.group(2)) if size else 0
+    return total, width, height
 
 
 def detect_black_borders(source: Path, start: float) -> str:
@@ -523,10 +597,10 @@ def detect_black_borders(source: Path, start: float) -> str:
     return f"crop={w}:{h}:{x}:{y},"
 
 
-def loop_frames(start: float, end: float | None, max_seconds: float = 15.0) -> tuple[int, int]:
+def loop_frames(start: float, end: float | None, max_seconds: float = MAX_LOOP_SECONDS) -> tuple[int, int]:
     # Half-open interval [start, end), quantized to 30fps. The upper bound follows
-    # the actual H3 clip length (4–15s), not a fixed 4s.
-    limit = max(1.0, min(15.0, max_seconds))
+    # the actual clip length (H3 素材 4–15 秒，本地视频可更长).
+    limit = max(0.2, min(MAX_LOOP_SECONDS, max_seconds))
     if not math.isfinite(start) or start < 0 or start >= limit:
         raise HTTPException(400, f"视频开始时间必须在0–{limit:g}秒内")
     first = math.floor(start*30 + .5)
@@ -692,8 +766,8 @@ def cleanup_temp_dir(path: Path) -> None:
 
 @router.post("/tasks/{task_id}/render")
 def render_mv(task_id: str, audio: UploadFile = File(...),
-              start: float = Form(0, ge=0, le=15),
-              video_end: float | None = Form(None, gt=0, le=15),
+              start: float = Form(0, ge=0, le=MAX_LOOP_SECONDS),
+              video_end: float | None = Form(None, gt=0, le=MAX_LOOP_SECONDS),
               loop_mode: Literal["repeat", "pingpong"] = Form("repeat"),
               full_bleed: bool = Form(True),
               speed: float = Form(1.0, ge=0.25, le=4),
@@ -761,8 +835,8 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
 
 
 @router.post("/tasks/{task_id}/preview-loop")
-def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
-                 video_end: float = Form(..., gt=0, le=15),
+def preview_loop(task_id: str, start: float = Form(..., ge=0, le=MAX_LOOP_SECONDS),
+                 video_end: float = Form(..., gt=0, le=MAX_LOOP_SECONDS),
                  loop_mode: Literal["repeat", "pingpong"] = Form("repeat"),
                  full_bleed: bool = Form(True),
                  speed: float = Form(1.0, ge=0.25, le=4),

@@ -377,6 +377,42 @@ function chooseCandidate(id,card){
   $("preview").scrollIntoView({behavior:"smooth",block:"center"});
 }
 
+// 本地视频当循环素材：上传后拿到一个 local_ 开头的 id，之后和 H3 结果
+// 走完全相同的 /tasks/{id}/... 链路，循环、变速、合成、发布都不用改。
+function useLocalSource(data){
+  resetPreview();
+  task=data.task_id;
+  $("taskId").value=task;
+  $("preview").src=base+"/tasks/"+encodeURIComponent(task)+"/video";
+  $("preview").hidden=false;
+  sourceReady=true; canRenderSource=true;
+  $("previewLoop").disabled=false; $("render").disabled=false;
+  $("localSourceInfo").textContent="已载入 "+data.name+"（"+Number(data.duration).toFixed(2)+
+    " 秒 · "+data.width+"×"+data.height+"）";
+  status("已载入本地视频，可直接选择循环区间并合成。");
+  $("preview").scrollIntoView({behavior:"smooth",block:"center"});
+}
+$("localVideo").onchange=async()=>{
+  const input=$("localVideo");
+  const file=input.files&&input.files[0];
+  if(!file) return;
+  if(busy||rendering) return status("正在处理其他任务，请稍后再选本地视频");
+  $("localSourceInfo").textContent="正在上传 "+file.name+"（"+(file.size/1048576).toFixed(1)+" MB）…";
+  try{
+    const body=new FormData();
+    body.append("video",file,file.name);
+    const res=await fetch(base+"/sources",{method:"POST",body});
+    const data=await res.json().catch(()=>null);
+    if(!res.ok) throw new Error((data&&(data.detail||data.message))||("上传失败 HTTP "+res.status));
+    useLocalSource(data);
+  }catch(e){
+    $("localSourceInfo").textContent="上传失败："+e.message;
+    status("本地视频上传失败："+e.message);
+  }finally{
+    input.value="";
+  }
+};
+
 $("generate").onclick = async () => {
   if (busy || rendering) return;
   let snapshot;
@@ -445,11 +481,11 @@ $("resume").onclick = async () => {
 function selectedVideoRange(){
   const start=Number($("start").value), end=Number($("videoEnd").value);
   const duration=$("preview").duration;
-  const max=Number.isFinite(duration)&&duration>0?Math.min(15,duration):15;
+  const max=Number.isFinite(duration)&&duration>0?Math.min(120,duration):120;
   const first=Math.floor(start*30+.5),last=Math.floor(end*30+.5);
   if($("start").value===""||$("videoEnd").value===""||
      !Number.isFinite(start)||!Number.isFinite(end)||start<0||end>max+.0001||
-     end<=start||last-first<3||last>450)
+     end<=start||last-first<3||last>3600)
     throw new Error("请选择有效视频起止时间，至少约0.1秒且不能超过素材时长");
   return {start,end,mode:$("loopMode").value};
 }
@@ -578,7 +614,7 @@ $("addSpeedRow").onclick=()=>{
 };
 $("clearSpeedRows").onclick=()=>{$("speedRows").replaceChildren();updateLoopInfo();};
 $("preview").onloadedmetadata=()=>{
-  const max=Math.min(15,$("preview").duration);
+  const max=Math.min(120,$("preview").duration);
   if(Number.isFinite(max)&&max>0){
     $("start").max=String(max);$("videoEnd").max=String(max);
     $("start").value="0";$("videoEnd").value=String(Math.floor(max*100)/100);

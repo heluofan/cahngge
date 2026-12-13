@@ -274,7 +274,7 @@ When uncertain, keep the image completely still rather than introduce any additi
   <button id="markAudioStart" type="button" class="secondary">当前位置设为开始</button>
   <button id="markAudioEnd" type="button" class="secondary">当前位置设为结束</button>
   <button id="audioFull" type="button" class="secondary">整首</button>
-</div><p class="muted">先上传或换一首完整翻唱，点播放试听，到想要的位置按「设为开始」；结束留空表示一直到歌曲末尾。合成时只取这一段。</p><h3>H3 原始素材 · 选择循环区间</h3><div class="preview-stack">
+</div><p class="muted">先上传或换一首完整翻唱，点播放试听，到想要的位置按「设为开始」；结束留空表示一直到歌曲末尾。合成时只取这一段。</p><h3>循环素材 · 选择循环区间</h3><div class="local-source"><label class="file-inline">本地视频（可直接拿来循环，不用 H3）<input id="localVideo" type="file" accept="video/*,.mp4,.mov,.mkv,.webm,.m4v"></label><span id="localSourceInfo" class="muted">也可以直接选本机视频当素材，单次可选区间最长 120 秒。</span></div><div class="preview-stack">
 <video id="preview" controls playsinline hidden></video>
 <img id="frameOverlay" class="frame-overlay" alt="参考帧叠加" hidden>
 </div>
@@ -283,7 +283,7 @@ When uncertain, keep the image completely still rather than introduce any additi
 <button id="pinFrame" type="button" class="secondary" title="把当前画面固定为参考帧">固定当前帧</button>
 <label class="overlay-opacity">透明度 <input id="overlayOpacity" type="range" min="0" max="100" step="5" value="30"><b id="overlayOpacityValue">30%</b></label>
 <button id="clearFrame" type="button" class="secondary">关闭叠加</button>
-</div><div class="grid"><label>视频开始时间（秒）<input id="start" type="number" min="0" max="15" step="0.01" value="0"></label><label>视频结束时间（秒）<input id="videoEnd" type="number" min="0.1" max="15" step="0.01" value="4"></label></div><div class="frame-controls" role="group" aria-label="逐 0.01 秒定位">
+</div><div class="grid"><label>视频开始时间（秒）<input id="start" type="number" min="0" max="120" step="0.01" value="0"></label><label>视频结束时间（秒）<input id="videoEnd" type="number" min="0.1" max="120" step="0.01" value="4"></label></div><div class="frame-controls" role="group" aria-label="逐 0.01 秒定位">
   <span class="frame-label">精确定位 <b id="playerTime">0.00</b>s</span>
   <button id="seekBack" type="button" class="secondary" title="后退 0.01 秒">−0.01</button>
   <button id="seekFwd" type="button" class="secondary" title="前进 0.01 秒">+0.01</button>
