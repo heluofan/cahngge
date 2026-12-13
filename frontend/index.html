@@ -243,19 +243,33 @@
 <section><h2>02 / 参考图和视频描述</h2>
 <div class="grid"><label>图1 · 动漫人物<input id="character" type="file" accept="image/jpeg,image/png,image/webp"><img id="characterPreview" class="refpreview" hidden></label><label>图2 · 背景<input id="background" type="file" accept="image/jpeg,image/png,image/webp"><img id="backgroundPreview" class="refpreview" hidden></label></div>
 <h3>选择构图预设</h3><p class="muted">上传两张图后自动生成真实构图预览。点击一张作为 H3 唯一首帧 C；原始人物图 A 和背景图 B 只用于本地合成，不会发给 H3。无需绿幕或视频抠像。建议人物使用透明背景 PNG，预览不调用付费模型。</p><div id="layoutPresets" class="layout-presets" role="group" aria-label="选择构图"></div><p id="layoutStatus" role="status" aria-live="polite">请先上传人物和背景。</p><img id="selectedLayoutPreview" alt="选定的视频首帧" hidden><label>实际发送给 H3 的唯一完整提示词（原文直传）<textarea id="prompt" rows="5" maxlength="6000" placeholder="例如：人物轻微摇晃、自然张嘴闭嘴，背景和镜头静止。">Use the provided image as the EXACT first frame.
-EXACTLY ONE CHARACTER. Animate ONLY the existing character in her original position. Never duplicate, replace, enlarge, or redraw her.
-STRICT EXPRESSION: The character must remain distinctly sad, melancholic, and sorrowful throughout the entire video. Her eyes should convey quiet sadness. Her mouth corners stay neutral or slightly downward. Absolutely no smiling, cheerful, or happy expression.
-STRICT MOTION:
-- The mouth opens and closes only a few times, slowly and subtly, as if quietly singing a sad song.
-- The body performs a strict left-to-right sway only.
-- The sway must be small, slow, gentle, and regular.
-- Exactly one slow left-right sway cycle over the entire 4-second video.
-- Both feet remain fixed.
-- No forward/backward motion, no twisting, no bouncing, no nodding, no blinking, and no extra gestures.
-Keep her original position, size, proportions, hairstyle, clothing, and art style unchanged.
-Keep the entire background and camera completely static. No zoom, reframing, lighting changes, or additional elements.
+HIGHEST PRIORITY 1: LOCK THE FRAME.
+The camera must remain completely fixed.
+Do NOT zoom in or out.
+Do NOT push in or pull back.
+Do NOT pan or tilt.
+Do NOT track or focus on the character.
+Do NOT reframe or crop.
+Keep the original composition unchanged.
+HIGHEST PRIORITY 2: STRICTLY SAD AND MELANCHOLIC.
+The character MUST remain distinctly sad, sorrowful, and melancholic throughout the entire video.
+Her eyes convey quiet sadness.
+Her mouth corners remain neutral or slightly downward.
+Absolutely NO smiling, happiness, or cheerful expressions.
+EXACTLY ONE CHARACTER.
+Animate ONLY the existing character.
+Do NOT redraw, replace, duplicate, enlarge, or shrink her.
+Maintain her EXACT original size and position.
+Only two motions are allowed:
+1. Very few small, slow mouth opening and closing movements, as if quietly singing.
+2. Exactly one small, slow, gentle LEFT-RIGHT body-sway cycle over the entire 8-second video.
+Strictly left-right only.
+No forward/backward motion, twisting, bouncing, nodding, blinking, or extra gestures.
+Both feet remain fixed.
+Keep the entire background completely static.
+No lighting changes, color changes, or additional elements.
 The first and final frames MUST be visually identical to the input image.
-STRICTLY follow these instructions. No creative freedom. Only animate the existing character in place with a genuinely melancholic expression, very few subtle mouth movements, and one small, slow, strict left-right body sway. Absolutely no other changes.</textarea></label>
+Absolutely no other changes.</textarea></label>
 <button id="melancholyPreset" type="button" class="secondary">应用预设：严格悲伤忧郁 · 极轻微摆动</button><p class="muted">以上输入框中的全部文字就是 H3 实际收到的提示词，后端不会添加、删除、翻译或自动优化。只有手动点击下面的优化按钮才调用文本模型，并把结果写回上方输入框供你检查。</p><button id="optimize" type="button" class="secondary">手动优化并填回提示词框</button>
 <div class="grid"><label>H3生成时长（秒）<input id="duration" type="number" min="4" max="15" step="1" value="8"></label>
 <label>视频画幅<select id="ratio"><option value="16:9" selected>16:9 横屏 · 无黑边（默认）</option><option value="21:9">21:9 超宽横屏</option><option value="4:3">4:3 经典横屏</option><option value="1:1">1:1 方形</option><option value="3:4">3:4 竖屏</option><option value="9:16">9:16 竖屏</option></select></label>

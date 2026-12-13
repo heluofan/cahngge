@@ -102,10 +102,21 @@ function setBusy(value) {
 }
 // The prompt textarea is the only text source for paid H3 generation.
 $("melancholyPreset").onclick=()=>{
-  $("prompt").value="Use the provided image as the EXACT first frame.\nEXACTLY ONE CHARACTER. Animate ONLY the existing character in her original position. Never duplicate, replace, enlarge, or redraw her.\nSTRICT EXPRESSION: The character must remain distinctly sad, melancholic, and sorrowful throughout the entire video. Her eyes should convey quiet sadness. Her mouth corners stay neutral or slightly downward. Absolutely no smiling, cheerful, or happy expression.\nSTRICT MOTION:\n- The mouth opens and closes only a few times, slowly and subtly, as if quietly singing a sad song.\n- The body performs a strict left-to-right sway only.\n- The sway must be small, slow, gentle, and regular.\n- Exactly one slow left-right sway cycle over the entire 4-second video.\n- Both feet remain fixed.\n- No forward/backward motion, no twisting, no bouncing, no nodding, no blinking, and no extra gestures.\nKeep her original position, size, proportions, hairstyle, clothing, and art style unchanged.\nKeep the entire background and camera completely static. No zoom, reframing, lighting changes, or additional elements.\nThe first and final frames MUST be visually identical to the input image.\nSTRICTLY follow these instructions. No creative freedom. Only animate the existing character in place with a genuinely melancholic expression, very few subtle mouth movements, and one small, slow, strict left-right body sway. Absolutely no other changes.";
+  $("prompt").value="Use the provided image as the EXACT first frame.\nHIGHEST PRIORITY 1: LOCK THE FRAME.\nThe camera must remain completely fixed.\nDo NOT zoom in or out.\nDo NOT push in or pull back.\nDo NOT pan or tilt.\nDo NOT track or focus on the character.\nDo NOT reframe or crop.\nKeep the original composition unchanged.\nHIGHEST PRIORITY 2: STRICTLY SAD AND MELANCHOLIC.\nThe character MUST remain distinctly sad, sorrowful, and melancholic throughout the entire video.\nHer eyes convey quiet sadness.\nHer mouth corners remain neutral or slightly downward.\nAbsolutely NO smiling, happiness, or cheerful expressions.\nEXACTLY ONE CHARACTER.\nAnimate ONLY the existing character.\nDo NOT redraw, replace, duplicate, enlarge, or shrink her.\nMaintain her EXACT original size and position.\nOnly two motions are allowed:\n1. Very few small, slow mouth opening and closing movements, as if quietly singing.\n2. Exactly one small, slow, gentle LEFT-RIGHT body-sway cycle over the entire 8-second video.\nStrictly left-right only.\nNo forward/backward motion, twisting, bouncing, nodding, blinking, or extra gestures.\nBoth feet remain fixed.\nKeep the entire background completely static.\nNo lighting changes, color changes, or additional elements.\nThe first and final frames MUST be visually identical to the input image.\nAbsolutely no other changes.";
+  syncPromptDuration();
   $("h3Audit").hidden=true;
   status("已应用严格忧郁预设，可直接编辑；生成只发送当前输入框原文。");
 };
+// 提示词里的"N-second video"跟着时长输入同步，避免说 8 秒却写 4-second。
+function syncPromptDuration(){
+  const raw=Number($("duration").value);
+  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):8;
+  if($("duration").value!==String(seconds))$("duration").value=String(seconds);
+  const box=$("prompt");
+  box.value=box.value.replace(/\b\d+-second video\b/g, seconds+"-second video");
+}
+$("duration").addEventListener("input",syncPromptDuration);
+$("duration").addEventListener("change",syncPromptDuration);
 $("ratio").addEventListener("change",()=>{$("fullBleed").checked=$("ratio").value==="16:9";refreshLayouts();});
 for (const id of ["character","background"]) {
   let url;
