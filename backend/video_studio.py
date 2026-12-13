@@ -152,6 +152,12 @@ def credential_update(kind: str, endpoint: str, value: str | None, clear: bool) 
         raise HTTPException(503, "系统凭据库不可用，Key 未保存。Windows 请检查凭据管理器；Linux 需启用 Secret Service 或 KWallet。")
 
 
+def looks_like_task_id(value: str) -> bool:
+    # 把 H3 任务 ID 误填进 API Key 输入框是很常见的手滑，上游只会回
+    # "Invalid or missing API key"，很难自查。这里提前拦住并说清楚。
+    return bool(re.fullmatch(r"vf_[A-Za-z0-9_-]{8,}", value.strip()))
+
+
 def resolve_model_key(kind: str, value: str | None, endpoint: str) -> str:
     env = "H3_API_KEY" if kind == "h3" else "VIDEO_TEXT_API_KEY"
     default = H3 if kind == "h3" else TEXT_BASE
@@ -159,6 +165,8 @@ def resolve_model_key(kind: str, value: str | None, endpoint: str) -> str:
         return secret(value, env)
     saved = credential_read(kind, endpoint)
     if saved:
+        if kind == "h3" and looks_like_task_id(saved):
+            raise HTTPException(400, "已保存的 H3 API Key 其实是任务 ID（vf_ 开头），请重新填写真正的 API Key。")
         return secret(saved, env)
     # Environment credentials belong to their configured endpoint only.
     if api_base(endpoint, default, kind) == api_base(default, default, kind):
@@ -314,6 +322,8 @@ def save_config(req: ModelSettings):
         value = key.get_secret_value().strip() if key else ""
         if value and ("\r" in value or "\n" in value or len(value) > 8192):
             raise HTTPException(400, "API Key 格式错误")
+        if value and kind == "h3" and looks_like_task_id(value):
+            raise HTTPException(400, "这看起来是任务 ID（vf_ 开头），不是 API Key。任务 ID 请填在「任务 ID」框里查询。")
         if value and clear:
             raise HTTPException(400, "不能同时设置和清除 Key")
         if value or clear:
@@ -602,7 +612,7 @@ def _piece_filter(source_label: str, out_label: str, a: int, b: int,
 
 
 def make_loop(source: Path, output: Path, start: float, full_bleed: bool = True,
-              end: float | None = None, mode: Literal["repeat", "pingpong"] = "pingpong",
+              end: float | None = None, mode: Literal["repeat", "pingpong"] = "repeat",
               speed: float = 1.0, segments: list[dict] | None = None) -> float:
     first,last = loop_frames(start, end, probe_duration(source))
     n = last-first
@@ -684,7 +694,7 @@ def cleanup_temp_dir(path: Path) -> None:
 def render_mv(task_id: str, audio: UploadFile = File(...),
               start: float = Form(0, ge=0, le=15),
               video_end: float | None = Form(None, gt=0, le=15),
-              loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
+              loop_mode: Literal["repeat", "pingpong"] = Form("repeat"),
               full_bleed: bool = Form(True),
               speed: float = Form(1.0, ge=0.25, le=4),
               segments: str = Form(""),
@@ -753,7 +763,7 @@ def render_mv(task_id: str, audio: UploadFile = File(...),
 @router.post("/tasks/{task_id}/preview-loop")
 def preview_loop(task_id: str, start: float = Form(..., ge=0, le=15),
                  video_end: float = Form(..., gt=0, le=15),
-                 loop_mode: Literal["repeat", "pingpong"] = Form("pingpong"),
+                 loop_mode: Literal["repeat", "pingpong"] = Form("repeat"),
                  full_bleed: bool = Form(True),
                  speed: float = Form(1.0, ge=0.25, le=4),
                  segments: str = Form("")):
