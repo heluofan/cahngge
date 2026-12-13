@@ -102,7 +102,7 @@ function setBusy(value) {
 }
 // The prompt textarea is the only text source for paid H3 generation.
 $("melancholyPreset").onclick=()=>{
-  $("prompt").value="Use the provided image as the EXACT first frame.\nHIGHEST PRIORITY 1: LOCK THE FRAME.\nThe camera must remain completely fixed.\nDo NOT zoom in or out.\nDo NOT push in or pull back.\nDo NOT pan or tilt.\nDo NOT track or focus on the character.\nDo NOT reframe or crop.\nKeep the original composition unchanged.\nA slow creeping zoom, gradual scale change, or drifting camera is EQUALLY forbidden: the character must not grow or shrink by even 1%, and the framing must stay identical at EVERY second from the first frame to the last.\nLonger duration is NOT a reason to add camera movement. Even in a clip longer than 4 seconds, the frame stays frozen; fill the extra time with stillness, never with camera motion, slow zoom, or gradual reframing.\nHIGHEST PRIORITY 2: STRICTLY SAD AND MELANCHOLIC.\nThe character MUST remain distinctly sad, sorrowful, and melancholic throughout the entire video.\nHer eyes convey quiet sadness.\nHer mouth corners remain neutral or slightly downward.\nAbsolutely NO smiling, happiness, or cheerful expressions.\nEXACTLY ONE CHARACTER.\nAnimate ONLY the existing character.\nDo NOT redraw, replace, duplicate, enlarge, or shrink her.\nMaintain her EXACT original size and position.\nOnly two motions are allowed:\n1. Very few small, slow mouth opening and closing movements, as if quietly singing.\n2. Exactly one small, slow, gentle LEFT-RIGHT body-sway cycle over the entire clip.\nStrictly left-right only.\nNo forward/backward motion, twisting, bouncing, nodding, blinking, or extra gestures.\nBoth feet remain fixed.\nKeep the entire background completely static.\nNo lighting changes, color changes, or additional elements.\nTIMELINE ANCHOR: at the first frame, the middle frame, and the final frame, the framing, character scale, character position and background MUST be visually identical to the input image. Do not let the picture slowly drift apart from the input over time.\nThe first and final frames MUST be visually identical to the input image.\nAbsolutely no other changes.";
+  $("prompt").value="Use the provided image as the exact first frame.\nHIGHEST PRIORITY 1: COMPLETELY STATIC FRAME.\nA permanently fixed camera with identical framing, perspective, composition, and scale throughout the entire video. The background remains a completely frozen illustration.\nHIGHEST PRIORITY 2: DEEPLY SAD AND MELANCHOLIC.\nThe character maintains a distinctly sorrowful, melancholic expression throughout the entire video, with sad eyes and slightly downward mouth corners.\nThe single existing character retains her exact original size, position, appearance, and proportions. Both feet remain firmly anchored.\nOnly two subtle local movements:\n1. Two or three small, slow mouth openings and closings.\n2. One extremely small, slow, gentle side-to-side upper-body sway.\nAll other visual elements remain perfectly still and unchanged.\nThe first and final frames are visually identical to the input image.\nA static illustration with minimal local animation.";
   syncPromptDuration();
   $("h3Audit").hidden=true;
   status("已应用严格忧郁预设，可直接编辑；生成只发送当前输入框原文。");
@@ -110,7 +110,7 @@ $("melancholyPreset").onclick=()=>{
 // 提示词里的"N-second video"跟着时长输入同步，避免说 8 秒却写 4-second。
 function syncPromptDuration(){
   const raw=Number($("duration").value);
-  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):8;
+  const seconds=Number.isFinite(raw)?Math.min(15,Math.max(4,Math.round(raw))):4;
   if($("duration").value!==String(seconds))$("duration").value=String(seconds);
   const box=$("prompt");
   box.value=box.value.replace(/\b\d+-second video\b/g, seconds+"-second video");
@@ -273,7 +273,7 @@ function currentGeneration() {
     throw new Error("请先选择一张构图预设，确认完整首帧已显示");
   const prompt=$("prompt").value;
   if (!prompt.trim()) throw new Error("请填写视频描述");
-  return {prompt,duration:Number($("duration").value)||8,ratio:$("ratio").value,resolution:$("resolution").value,
+  return {prompt,duration:Number($("duration").value)||4,ratio:$("ratio").value,resolution:$("resolution").value,
           layout_mode:"first_frame",images:[selectedFrame]};
 }
 function showH3Request(payload, snapshot, label) {
@@ -324,25 +324,100 @@ async function poll(id, run, connection) {
   }
   status("查询已暂停；可用任务 ID 继续查询，不会重新生成。");
 }
+// 批量生成：一次提交 N 个独立任务，全部完成后由用户挑选最佳。
+async function pollOne(id, connection){
+  for(let i=0;i<240;i++){
+    const result=await call("/tasks/"+encodeURIComponent(id),connection);
+    if(result.ready) return {ok:true,id,result};
+    if(["failed","cancelled"].includes(result.status))
+      return {ok:false,id,error:"H3 "+result.status+": "+JSON.stringify(result.error||"")};
+    await pause(5000);
+  }
+  return {ok:false,id,error:"查询超时，可用任务 ID 继续查询"};
+}
+function renderCandidates(items){
+  const grid=$("candidateGrid");
+  grid.replaceChildren();
+  items.forEach((item,index)=>{
+    const card=document.createElement("div");
+    card.className="candidate-card";
+    const label=document.createElement("p");
+    label.className="candidate-label";
+    label.textContent="候选 "+(index+1);
+    const video=document.createElement("video");
+    video.controls=true; video.loop=true; video.muted=true; video.playsInline=true;
+    video.src=base+"/tasks/"+encodeURIComponent(item.id)+"/video";
+    const pick=document.createElement("button");
+    pick.type="button"; pick.className="secondary";
+    pick.textContent="选用这个";
+    pick.onclick=()=>chooseCandidate(item.id,card);
+    const idLine=document.createElement("p");
+    idLine.className="muted candidate-id";
+    idLine.textContent=item.id;
+    card.append(label,video,pick,idLine);
+    grid.append(card);
+  });
+  $("candidates").hidden=false;
+}
+function chooseCandidate(id,card){
+  for(const el of $("candidateGrid").querySelectorAll(".candidate-card"))
+    el.classList.toggle("selected",el===card);
+  task=id; $("taskId").value=id;
+  sessionStorage.setItem("cahngge.h3.task",id);
+  $("preview").src=base+"/tasks/"+encodeURIComponent(id)+"/video";
+  $("preview").hidden=false;
+  sourceReady=true; canRenderSource=true;
+  $("previewLoop").disabled=false; $("render").disabled=false;
+  status("已选用候选任务 "+id+"，可在下方选择循环区间并合成。");
+  $("preview").scrollIntoView({behavior:"smooth",block:"center"});
+}
+
 $("generate").onclick = async () => {
   if (busy || rendering) return;
   let snapshot;
   try {snapshot=currentGeneration();} catch(e){return status(e.message);}
-  setBusy(true); resetPreview(); task=""; $("h3Audit").hidden=true; const run = ++generation;
+  const rawCount=Number($("batchCount").value);
+  const count=Math.max(1,Math.min(5,Number.isFinite(rawCount)?Math.round(rawCount):3));
+  $("batchCount").value=String(count);
+  setBusy(true); resetPreview(); task=""; $("h3Audit").hidden=true;
+  $("candidates").hidden=true; $("candidateGrid").replaceChildren();
+  const run = ++generation;
   try {
     await ensureSaved();
     const connection = h3();
-    // Re-check the visible editor/preview after the asynchronous config save.
-    // If the user changed the inputs, do not submit the stale snapshot.
     if(JSON.stringify(currentGeneration())!==JSON.stringify(snapshot))
       throw new Error("构图或提示词已变化，请重新点击生成");
-    status("正在提交：1张选中首帧＋提示词框原文，不附加、不自动优化…");
-    const result = await call("/generate",{method:"POST",...connection,body:snapshot});
-    task = result.task_id; $("taskId").value = task;
-    sessionStorage.setItem("cahngge.h3.task",task);
-    showH3Request(result.request,snapshot,"本次实际发送给配置的 H3 接口的请求（任务 "+task+"）");
-    await poll(task,run,connection);
-  } catch(e) { status(e.message + (task ? "；本次任务 ID：" + task + "，可粘贴到下方查询进度。" : "")); }
+    // 逐个提交，避免瞬时并发触发上游限流；每个都是独立付费任务。
+    const submitted=[];
+    for(let i=1;i<=count;i++){
+      status("正在提交第 "+i+"/"+count+" 个任务…");
+      try{
+        const result=await call("/generate",{method:"POST",...connection,body:snapshot});
+        submitted.push(result.task_id);
+        if(i===1) showH3Request(result.request,snapshot,"本次实际发送给配置的 H3 接口的请求（任务 "+result.task_id+"）");
+      }catch(e){
+        if(submitted.length===0) throw e;
+        status("第 "+i+" 个提交失败："+e.message+"；已有 "+submitted.length+" 个任务在跑。");
+        break;
+      }
+    }
+    if(!submitted.length) throw new Error("没有成功提交任何任务");
+    $("candidateStatus").textContent="已提交 "+submitted.length+" 个任务，等待生成完成…";
+    $("candidates").hidden=false;
+    const settled=[];
+    for(const id of submitted){
+      if(run!==generation) return;
+      status("等待任务 "+id+" 完成…");
+      const r=await pollOne(id,connection);
+      if(r.ok) settled.push({id});
+      else status("任务 "+id+" 失败："+r.error);
+    }
+    if(run!==generation) return;
+    if(!settled.length) throw new Error("所有任务都未成功生成");
+    renderCandidates(settled);
+    $("candidateStatus").textContent="共 "+settled.length+" 个可用候选，点击「选用这个」挑最好的一个。";
+    status("生成完成："+settled.length+" 个候选待挑选。");
+  } catch(e) { status(e.message); }
   finally { setBusy(false); }
 };
 $("resume").onclick = async () => {

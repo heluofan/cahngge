@@ -954,6 +954,43 @@ $("convertBtn").addEventListener("click", async () => {
   }
 });
 
+// 页面加载时自动连接一次；失败则保持手动入口，不打断页面。
+let autoConnectTried = false;
+async function autoConnectSsh() {
+  if (autoConnectTried) return;
+  autoConnectTried = true;
+  const host = $("sshHostInput").value.trim();
+  const username = $("sshUsernameInput").value.trim();
+  if (!host || !username) return;
+  setMessage($("sshConnectionMessage"), "未检测到连接，正在自动连接服务器…", false);
+  try {
+    const response = await fetch("/local/ssh/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        host,
+        port: Number($("sshPortInput").value || 22),
+        username,
+        password: "",                       // 留空 → 后端用凭据库里的密码
+        key_path: $("sshKeyPathInput").value.trim(),
+        deploy_root: $("sshDeployRootInput").value.trim()
+      })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.detail || ("HTTP " + response.status));
+    serverBaseUrl = window.location.origin;
+    deployAgentToken = data.deploy_token;
+    $("serverUrlInput").value = serverBaseUrl;
+    $("deployAgentTokenInput").value = deployAgentToken;
+    if (data.last_target_dir) deployTargetPath = data.last_target_dir;
+    $("disconnectSshBtn").disabled = false;
+    setMessage($("sshConnectionMessage"), "已自动连接：" + data.username + "@" + data.host + ":" + data.port, false);
+    await testDeployAgentConnection();
+    await restoreAppConnection();
+  } catch (error) {
+    setMessage($("sshConnectionMessage"), "自动连接未成功（" + error.message + "），请手动填写密码后点「SSH 连接并准备部署」。", true);
+  }
+}
 async function connectSshServer() {
   const button = $("connectSshBtn");
   const payload = {
@@ -1072,6 +1109,8 @@ async function initializeServerSettings() {
       sessionStorage.removeItem(SERVER_TOKEN_SESSION_KEY);
       sessionStorage.removeItem(DEPLOY_TOKEN_SESSION_KEY);
       setDeployAgentUi(false, "等待 SSH 连接");
+      // 未连接时自动尝试一次（后端会回退到凭据库中已保存的密码）。
+      autoConnectSsh();
       return;
     }
     serverBaseUrl = window.location.origin;

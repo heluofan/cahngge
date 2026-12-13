@@ -196,10 +196,40 @@ def _disconnect_current() -> None:
         old.close()
 
 
+SSH_CREDENTIAL_SERVICE = "cahngge-ssh"
+
+
+def _ssh_secret_account(username: str, host: str) -> str:
+    return "ssh-" + username + "@" + host
+
+
+def ssh_secret_get(username: str, host: str) -> str:
+    """从系统凭据库读取已保存的 SSH 密码；不可用时返回空串。"""
+    try:
+        import keyring
+        return keyring.get_password(SSH_CREDENTIAL_SERVICE, _ssh_secret_account(username, host)) or ""
+    except Exception:
+        return ""
+
+
+def ssh_secret_set(username: str, host: str, password: str) -> bool:
+    """保存 SSH 密码到系统凭据库，返回是否成功（不影响连接本身）。"""
+    try:
+        import keyring
+        if password:
+            keyring.set_password(SSH_CREDENTIAL_SERVICE, _ssh_secret_account(username, host), password)
+        return True
+    except Exception:
+        return False
+
+
 def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
     global SESSION
     host, port, username, deploy_root = _validate_request(payload)
     _disconnect_current()
+
+    # 密码留空时回退到系统凭据库中保存的密码，避免每次重填。
+    password = payload.password or ssh_secret_get(username, host)
 
     key_path = payload.key_path.strip()
     if key_path:
@@ -222,7 +252,7 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
                 hostname=host,
                 port=port,
                 username=username,
-                password=payload.password or None,
+                password=password or None,
                 key_filename=key_path or None,
                 timeout=20,
                 banner_timeout=20,
@@ -345,6 +375,8 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
         )
         with SESSION_LOCK:
             SESSION = session
+        # 连接成功才保存密码，避免把错误密码写进凭据库。
+        saved_secret = ssh_secret_set(username, host, payload.password) if payload.password else False
         return {
             "ok": True,
             "host": host,
@@ -357,6 +389,7 @@ def _connect_and_bootstrap(payload: SSHConnectRequest) -> dict[str, Any]:
             "api_token": health.get("api_token", ""),
             "last_target_dir": health.get("last_target_dir", ""),
             "message": "SSH 隧道已建立，部署代理已就绪。",
+            "password_saved": saved_secret,
         }
     except Exception:
         if api_forward is not None:
