@@ -8,6 +8,8 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+from collections import deque
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -22,6 +24,10 @@ from fastapi.staticfiles import StaticFiles
 from backend.audio_pipeline import find_demucs_stems
 from backend.voice_style import VoiceStyle
 from backend.rvc_assets import validate_rvc_hubert_config
+from backend.pitch_batch import (
+    MAX_PARALLEL_PITCH_VARIANTS, MIN_PITCH_WORKER_FREE_VRAM_MB,
+    worker_limit, is_cuda_oom, build_pitch_archive,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT / "frontend"
@@ -69,12 +75,7 @@ ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 GPU_LOCK = threading.Semaphore(1)
 PITCH_SHIFTS = tuple(range(-12, 13))
-# Each pitch variant runs in a separate inference process. Eight is the ceiling;
-# the per-job worker count is reduced according to free VRAM on the selected GPU.
-MAX_PARALLEL_PITCH_VARIANTS = 8
-PITCH_WORKER_VRAM_BUDGET_MB = 8 * 1024
-PITCH_WORKER_VRAM_RESERVE_MB = 4 * 1024
-MIN_PITCH_WORKER_FREE_VRAM_MB = 12 * 1024
+# One conversion job per API process; each GPU wave is admitted by free VRAM.
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 
@@ -161,14 +162,17 @@ def run_command(
         env=env,
     )
     assert process.stdout is not None
+    recent: deque[str] = deque(maxlen=24)
+    oom = False
     for line in process.stdout:
+        recent.append(line.strip()[-500:])
+        oom = oom or is_cuda_oom(line)
         add_log(job_id, line)
     return_code = process.wait()
     if return_code != 0:
-        with JOBS_LOCK:
-            recent = JOBS.get(job_id, {}).get("logs", [])[-12:]
+        prefix = "CUDA out of memory; " if oom else ""
         raise RuntimeError(
-            f"Command failed with exit code {return_code}: " + " | ".join(recent)
+            prefix + f"Command failed with exit code {return_code}: " + " | ".join(recent)
         )
 
 
@@ -402,7 +406,7 @@ def get_pitch_worker_limit() -> tuple[int, int | None]:
     """Choose a safe batch concurrency from free VRAM on the selected physical GPU."""
     gpu_id = os.getenv("GPU_ID", "2").strip()
     if not gpu_id.isdigit() or not shutil.which("nvidia-smi"):
-        return 1, None
+        raise RuntimeError("无法查询目标 GPU 显存；为避免显存溢出，暂不启动批量推理。")
     try:
         result = subprocess.run(
             [
@@ -418,15 +422,27 @@ def get_pitch_worker_limit() -> tuple[int, int | None]:
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         free_mb = None
     if free_mb is None:
-        return 1, None
+        raise RuntimeError(f"无法读取 GPU {gpu_id} 可用显存；为避免显存溢出，暂不启动批量推理。")
     if free_mb < MIN_PITCH_WORKER_FREE_VRAM_MB:
         raise RuntimeError(
             f"GPU {gpu_id} 当前仅剩 {free_mb / 1024:.1f} GB 显存；"
             f"至少需要 {MIN_PITCH_WORKER_FREE_VRAM_MB / 1024:.0f} GB 才开始 RVC 批量推理。"
         )
-    usable_mb = max(0, free_mb - PITCH_WORKER_VRAM_RESERVE_MB)
-    workers = max(1, min(MAX_PARALLEL_PITCH_VARIANTS, usable_mb // PITCH_WORKER_VRAM_BUDGET_MB))
-    return workers, free_mb
+    return worker_limit(free_mb), free_mb
+
+
+def wait_pitch_worker_limit(job_id: str) -> tuple[int, int | None]:
+    """Allow recently exited workers to release CUDA memory before the next wave."""
+    for attempt in range(7):
+        try:
+            return get_pitch_worker_limit()
+        except RuntimeError as exc:
+            if attempt == 6:
+                raise
+            if attempt == 0:
+                add_log(job_id, f"[显存] {exc} 等待显存释放后重查。")
+            time.sleep(5)
+    raise AssertionError("unreachable")
 
 
 def workspace_path(relative_path: str = ".") -> Path:
@@ -1163,16 +1179,12 @@ def process_job(
             update_job(job_id, artifact_paths=dict(artifact_paths))
             source_vocal_duration = probe_duration(vocal_path)
 
-            worker_limit, free_vram_mb = get_pitch_worker_limit()
+            initial_limit, free_vram_mb = wait_pitch_worker_limit(job_id)
             worker_message = (
-                f"根据可用显存启用 {worker_limit} 路并发（上限 {MAX_PARALLEL_PITCH_VARIANTS} 路）"
-                if free_vram_mb is None
-                else (
-                    f"可用显存 {free_vram_mb / 1024:.1f} GB，启用 {worker_limit} 路并发"
-                    f"（上限 {MAX_PARALLEL_PITCH_VARIANTS} 路）"
-                )
+                f"可用显存 {free_vram_mb / 1024:.1f} GB，启用 {initial_limit} 路并发"
+                f"（上限 {MAX_PARALLEL_PITCH_VARIANTS} 路，每路预留 12 GiB，额外保留 6 GiB）"
             )
-            update_job(job_id, pitch_parallel_limit=worker_limit)
+            update_job(job_id, pitch_parallel_limit=initial_limit)
             add_log(job_id, f"[批量音高] {worker_message}。")
 
             update_job(
@@ -1182,53 +1194,64 @@ def process_job(
                     f"{worker_message}。"
                 ),
             )
-            def run_variant(pitch_shift: int) -> dict[str, Any] | None:
-                update_pitch_variant(job_id, pitch_shift, status="running")
-                try:
-                    return process_pitch_variant(
-                        job_id, pitch_shift, job_dir, destination_dir, engine,
-                        vocal_path, reference_path, instrumental_path,
-                        source_vocal_duration, source_vocal_levels, instrumental_levels,
-                        output_vocal_only, style, diffusion_steps, output_format,
-                        display_name, artifact_guard, fp16,
-                    )
-                except Exception as exc:
-                    add_log(job_id, f"[音高 {pitch_label(pitch_shift)}] 生成失败：{exc}")
-                    update_pitch_variant(
-                        job_id, pitch_shift, status="failed", error=str(exc)
-                    )
-                    return None
+            def run_variant(pitch_shift: int) -> dict[str, Any]:
+                update_pitch_variant(job_id, pitch_shift, status="running", error=None)
+                return process_pitch_variant(
+                    job_id, pitch_shift, job_dir, destination_dir, engine,
+                    vocal_path, reference_path, instrumental_path,
+                    source_vocal_duration, source_vocal_levels, instrumental_levels,
+                    output_vocal_only, style, diffusion_steps, output_format,
+                    display_name, artifact_guard, fp16,
+                )
 
             completed_variants: dict[int, dict[str, Any]] = {}
-            with ThreadPoolExecutor(max_workers=worker_limit) as executor:
-                futures = {
-                    executor.submit(run_variant, pitch_shift): pitch_shift
-                    for pitch_shift in PITCH_SHIFTS
-                }
-                for future in as_completed(futures):
-                    pitch_shift = futures[future]
-                    try:
-                        result = future.result()
-                    except Exception as exc:
-                        add_log(job_id, f"[音高 {pitch_label(pitch_shift)}] 生成失败：{exc}")
+            pending = sorted(PITCH_SHIFTS, key=lambda pitch: (abs(pitch), pitch))
+            retried: set[int] = set()
+            serial_only = False
+            # Do not enqueue all 25 into an executor: recheck VRAM before each
+            # wave, and drain running processes before admitting OOM retries.
+            while pending:
+                try:
+                    limit, available_mb = wait_pitch_worker_limit(job_id)
+                except RuntimeError as exc:
+                    for pitch_shift in pending:
+                        update_pitch_variant(job_id, pitch_shift, status="failed", error=str(exc))
+                    add_log(job_id, f"[显存] 剩余版本未启动：{exc}")
+                    break
+                limit = min(limit, 1 if serial_only else MAX_PARALLEL_PITCH_VARIANTS, len(pending))
+                update_job(job_id, pitch_parallel_limit=limit)
+                wave, pending = pending[:limit], pending[limit:]
+                retry_wave = []
+                add_log(job_id, f"[显存] {available_mb / 1024:.1f} GiB 可用，本轮 {limit} 路：{wave}")
+                with ThreadPoolExecutor(max_workers=limit) as executor:
+                    futures = {executor.submit(run_variant, pitch): pitch for pitch in wave}
+                    for future in as_completed(futures):
+                        pitch_shift = futures[future]
+                        try:
+                            result = future.result()
+                        except Exception as exc:
+                            error = str(exc)
+                            if is_cuda_oom(error):
+                                serial_only = True
+                                if pitch_shift not in retried:
+                                    retried.add(pitch_shift)
+                                    retry_wave.append(pitch_shift)
+                                    update_pitch_variant(job_id, pitch_shift, status="queued", error=None)
+                                    add_log(job_id, f"[音高 {pitch_label(pitch_shift)}] CUDA OOM；等待本轮结束，降为单路后重试一次。")
+                                    continue
+                            add_log(job_id, f"[音高 {pitch_label(pitch_shift)}] 生成失败：{error}")
+                            update_pitch_variant(job_id, pitch_shift, status="failed", error=error)
+                            continue
+                        completed_variants[pitch_shift] = result
+                        if pitch_shift == 0:
+                            artifact_paths.update(result["intermediate_paths"])
+                            update_job(job_id, artifact_paths=dict(artifact_paths))
                         update_pitch_variant(
-                            job_id, pitch_shift, status="failed", error=str(exc)
+                            job_id, pitch_shift, status="completed",
+                            filename=result["filename"], output_path=result["output_path"],
+                            saved_path=result["saved_path"], error=None,
                         )
-                        continue
-                    if result is None:
-                        continue
-                    completed_variants[pitch_shift] = result
-                    if pitch_shift == 0:
-                        artifact_paths.update(result["intermediate_paths"])
-                        update_job(job_id, artifact_paths=dict(artifact_paths))
-                    update_pitch_variant(
-                        job_id,
-                        pitch_shift,
-                        status="completed",
-                        filename=result["filename"],
-                        output_path=result["output_path"],
-                        saved_path=result["saved_path"],
-                    )
+                pending = sorted(retry_wave, key=lambda pitch: (abs(pitch), pitch)) + pending
 
             if not completed_variants:
                 raise RuntimeError("全部 25 个音高版本均生成失败，请检查任务日志。")
@@ -1243,6 +1266,16 @@ def process_job(
             )
             if failed_count:
                 message += f"另有 {failed_count} 个版本失败，可查看日志。"
+            archive_path = job_dir / "pitch-versions.zip"
+            archive_url = None
+            try:
+                build_pitch_archive(archive_path, [
+                    Path(completed_variants[pitch]["output_path"])
+                    for pitch in sorted(completed_variants)
+                ])
+                archive_url = f"/api/jobs/{job_id}/pitches/download-all"
+            except (OSError, RuntimeError, ValueError) as exc:
+                add_log(job_id, f"[ZIP] 打包失败，仍可单独下载已完成的版本：{exc}")
             update_job(
                 job_id,
                 status="completed",
@@ -1256,9 +1289,16 @@ def process_job(
                 download_url=f"/api/jobs/{job_id}/download",
                 saved_path=primary["saved_path"],
                 primary_pitch=primary_pitch,
+                pitch_archive_url=archive_url,
+                completed_pitch_count=len(completed_variants),
+                failed_pitch_count=failed_count,
             )
     except Exception as exc:
         add_log(job_id, f"ERROR: {exc}")
+        with JOBS_LOCK:
+            for variant in JOBS.get(job_id, {}).get("pitch_variants", {}).values():
+                if variant.get("status") in {"queued", "running"}:
+                    variant.update(status="failed", error=str(exc))
         update_job(
             job_id,
             status="failed",
@@ -1334,6 +1374,21 @@ def download_job_artifact(job_id: str, artifact_name: str) -> FileResponse:
         media_type="audio/wav",
         filename=allowed[artifact_name],
     )
+
+
+@app.get("/api/jobs/{job_id}/pitches/download-all")
+def download_pitch_archive(job_id: str) -> FileResponse:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=404, detail="任务不存在。")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        archive_ready = bool(job and job.get("pitch_archive_url"))
+        count = (job or {}).get("completed_pitch_count", 0)
+    path = JOBS_DIR / job_id / "pitch-versions.zip"
+    if not archive_ready or not path.is_file():
+        raise HTTPException(status_code=404, detail="音高合集尚未打包完成。")
+    return FileResponse(path, media_type="application/zip",
+                        filename=f"cover_{job_id[:8]}_{count}_pitches.zip")
 
 
 @app.get("/api/jobs/{job_id}/pitches/{pitch_shift}/download")

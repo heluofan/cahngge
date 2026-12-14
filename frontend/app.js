@@ -839,6 +839,7 @@ function renderPitchOutputs(job) {
       const preview = document.createElement("button");
       preview.type = "button";
       preview.className = "button button-secondary pitch-preview-button hidden";
+      preview.hidden = true;
       preview.textContent = "加载试听";
       preview.addEventListener("click", async () => {
         const variant = card._variant;
@@ -849,7 +850,8 @@ function renderPitchOutputs(job) {
           audio.src = await getPitchObjectUrl(card._jobId, variant);
           audio.hidden = false;
           preview.hidden = true;
-          await audio.play();
+          preview.classList.add("hidden");
+          await audio.play().catch(() => {});
         } catch (error) {
           preview.disabled = false;
           preview.textContent = "加载失败，重试";
@@ -859,6 +861,7 @@ function renderPitchOutputs(job) {
       const download = document.createElement("a");
       download.href = "#";
       download.className = "pitch-download hidden";
+      download.hidden = true;
       download.textContent = "下载此版本";
       download.addEventListener("click", async (event) => {
         event.preventDefault();
@@ -937,14 +940,18 @@ function renderPitchOutputs(job) {
       entry.status.textContent = "已完成";
       entry.status.classList.add("is-completed");
       entry.preview.hidden = Boolean(entry.audio.getAttribute("src"));
+      entry.preview.classList.toggle("hidden", entry.preview.hidden);
       entry.preview.disabled = false;
       entry.preview.textContent = "加载试听";
       entry.download.textContent = "下载 " + pitchLabel(pitch) + " 半音";
       entry.download.hidden = false;
+      entry.download.classList.remove("hidden");
     } else {
       entry.audio.hidden = true;
       entry.preview.hidden = true;
+      entry.preview.classList.add("hidden");
       entry.download.hidden = true;
+      entry.download.classList.add("hidden");
       if (status === "failed") {
         entry.status.textContent = "生成失败";
         entry.status.classList.add("is-failed");
@@ -963,6 +970,46 @@ function renderPitchOutputs(job) {
       }
     }
   }
+  const archiveButton = $("downloadAllPitches");
+  archiveButton.classList.toggle("hidden", !job?.pitch_archive_url);
+  archiveButton.disabled = !job?.pitch_archive_url;
+  archiveButton.textContent = "下载全部 " + completed + " 个已完成版本（ZIP）";
+  archiveButton.onclick = async () => {
+    if (!job?.pitch_archive_url) return;
+    const filename = "cover_" + job.id.slice(0, 8) + "_" + completed + "_pitches.zip";
+    archiveButton.disabled = true;
+    try {
+      // On Chromium stream directly to a chosen file, avoiding multi-GB WAV blobs.
+      let handle = null;
+      if (window.showSaveFilePicker && window.isSecureContext) {
+        try {
+          handle = await window.showSaveFilePicker({ suggestedName: filename });
+        } catch (error) {
+          if (error.name === "AbortError") return;
+          if (error.name !== "SecurityError" && error.name !== "NotSupportedError") throw error;
+        }
+      }
+      const response = await apiFetch(job.pitch_archive_url);
+      if (!response.ok) throw new Error("合集下载失败（HTTP " + response.status + "）");
+      if (handle && response.body) {
+        const output = await handle.createWritable();
+        await response.body.pipeTo(output);
+      } else {
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    } catch (error) {
+      alert(error.message);
+    } finally {
+      archiveButton.disabled = false;
+    }
+  };
   if (!job) {
     $("pitchBatchSummary").textContent = "共 25 个版本：−12 至 +12 半音。提交歌曲后，每个版本完成即可试听和下载。";
   } else if (legacySinglePitchJob) {
