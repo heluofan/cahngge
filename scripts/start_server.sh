@@ -31,4 +31,4 @@ export CUDA_VISIBLE_DEVICES="$GPU_ID"
 echo "Starting Anime Voice Cover API on ${BIND_HOST}:${PORT}"
 echo "Physical GPU: ${GPU_ID} (visible to the app as cuda:0)"
 echo "Workspace: ${WORKSPACE_ROOT:-$ROOT/data/workspace}"
-exec uvicorn backend.app:app --host "$BIND_HOST" --port "$PORT"
+exec uvicorn backend.app:app --host "$BIND_HOST" --port "$PORT" --workers 1
