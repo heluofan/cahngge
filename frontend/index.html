@@ -148,10 +148,8 @@
             <p id="stepsDescription">越高通常越慢，建议先使用 40。</p>
           </div>
           <div class="setting">
-            <div class="setting-label"><span>音高调整</span><b id="pitchValue">0 半音</b></div>
-            <input id="pitchRange" type="range" min="-12" max="12" step="1" value="0">
-            <div class="range-labels"><span>-12 · 降低</span><span>+12 · 升高</span></div>
-            <p>女声先试 0；想更轻盈可先调共振峰。音高改变歌曲调性，混伴奏时尤其注意。</p>
+            <div class="setting-label"><span>批量音高</span><b>25 个版本</b></div>
+            <p>每次生成 −12 到 +12 半音，共 25 个版本；GPU 最多 8 路并发转换。完成后可分别试听和下载。</p>
           </div>
           <div class="setting format-setting">
             <div class="setting-label"><span>导出格式</span></div>
@@ -182,9 +180,9 @@
               <select id="f0Method" aria-label="音高提取算法"><option value="rmvpe" selected>RMVPE（推荐）</option><option value="pm">PM（对照）</option><option value="fcpe">FCPE（实验）</option></select><p>先用 RMVPE；音高跟踪错误时再对照其他算法。</p></div>
           </div>
           <div class="source-mode">
-            <div><b>局部纠错 · 仅 RMVPE</b><small>检查高音误跳、清音保护和分块咔哒声。仅前两项命中时同模型多跑一次，关闭可对照。</small></div>
+            <div><b>局部纠错 · 仅 RMVPE</b><small>默认关闭。开启后检查高音误跳、清音保护和分块咔哒声；仅高音或清音命中时局部重跑。</small></div>
             <label class="toggle">
-              <input id="artifactGuard" type="checkbox" checked>
+              <input id="artifactGuard" type="checkbox">
               <span class="toggle-track"></span>
               <span class="toggle-text">局部纠错</span>
             </label>
@@ -197,7 +195,7 @@
           <button id="chooseOutputFolderBtn" class="button button-secondary" type="button">选择文件夹</button>
         </div>
         <button id="convertBtn" class="button button-primary full-width" disabled>
-          <span>♫</span> 开始生成翻唱 <span class="button-arrow">→</span>
+          <span>♫</span> 生成 25 个音高版本 <span class="button-arrow">→</span>
         </button>
         <p id="convertHint" class="button-footnote convert-hint hidden"></p>
         <p class="button-footnote">任务在服务器 GPU 上运行。请勿关闭服务器进程；页面可以保持打开查看进度。</p>
@@ -224,14 +222,23 @@
         </div>
       </section>
 
+      <section id="pitchBatchPanel" class="panel pitch-batch-panel" aria-label="25 个音高版本">
+        <div class="pitch-batch-head">
+          <div><span class="section-kicker">PITCH VERSIONS</span><h3>25 个音高版本</h3><p>从 −12 到 +12 半音，每个版本可单独试听和下载。</p></div>
+          <span class="pitch-total-badge">25 TRACKS</span>
+        </div>
+        <p id="pitchBatchSummary" class="pitch-batch-summary" aria-live="polite"></p>
+        <div id="pitchOutputList" class="pitch-output-list"></div>
+      </section>
+
       <section id="resultPanel" class="panel result-panel hidden">
         <div class="result-top">
-          <div><span class="section-kicker">YOUR COVER IS READY</span><h3>翻唱已经完成</h3><p>试听效果，满意后下载成品。</p></div>
+          <div><span class="section-kicker">YOUR COVER IS READY</span><h3>翻唱已生成</h3><p>下方 25 个音高版本可分别试听和下载。</p></div>
           <span class="result-check">✓</span>
         </div>
         <p id="savedOutputPath" class="saved-output-path"></p>
         <audio id="resultAudio" controls></audio>
-        <a id="downloadBtn" class="button button-primary full-width" href="#" download>下载翻唱音频 <span>↓</span></a>
+        <a id="downloadBtn" class="button button-primary full-width" href="#" download>下载原调 0 半音 <span>↓</span></a>
         <button id="makeMVBtn" type="button" class="button button-secondary full-width" disabled>用此翻唱制作循环 MV</button>
       </section>
 

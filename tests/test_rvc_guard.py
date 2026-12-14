@@ -269,7 +269,7 @@ class ApiTests(unittest.TestCase):
                                WORKSPACE_ROOT=Path(root), JOBS_DIR=Path(root)),
                 TestClient(server.app) as client,
             ):
-                for form, enabled in [({}, True), ({"artifact_guard": "false"}, False),
+                for form, enabled in [({}, False), ({"artifact_guard": "true"}, True),
                                       ({"f0_method": "fcpe"}, False)]:
                     response = client.post(
                         "/api/convert", files={"file": ("input.wav", audio.read_bytes())},

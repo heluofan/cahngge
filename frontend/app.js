@@ -15,6 +15,9 @@ let referencePreviewUrl = null;
 let resultObjectUrl = null;
 let pollTimer = null;
 const artifactObjectUrls = {};
+const pitchObjectUrls = new Map();
+const pitchOutputCards = new Map();
+let pitchOutputJobId = null;
 let profileReady = false;
 let profileEngine = null;
 let serverBaseUrl = (localStorage.getItem(SERVER_URL_KEY) || "").replace(/\/+$/, "");
@@ -60,7 +63,7 @@ function setMessage(node, message, isError) {
   node.classList.toggle("error", Boolean(isError));
 }
 function resetConvertButton() {
-  $("convertBtn").innerHTML = "<span>♫</span> 若叶睦翻唱 <span class='button-arrow'>→</span>";
+  $("convertBtn").innerHTML = "<span>♫</span> 生成 25 个音高版本 <span class='button-arrow'>→</span>";
 }
 function setHealth(ready, message) {
   $("healthDot").parentElement.classList.toggle("ready", Boolean(ready));
@@ -722,10 +725,6 @@ updateSourceModeHint();
 $("stepsRange").addEventListener("input", () => {
   $("stepsValue").textContent = $("stepsRange").value;
 });
-$("pitchRange").addEventListener("input", () => {
-  const value = Number($("pitchRange").value);
-  $("pitchValue").textContent = (value > 0 ? "+" : "") + value + " 半音";
-});
 const voicePresets = {
   original: [1.00, 0, 0, 0.55, 0.40, 0.25, "rmvpe"],
   cute: [1.06, 1.0, -0.5, 0.55, 0.40, 0.25, "rmvpe"],
@@ -798,8 +797,187 @@ $("saveProfileBtn").addEventListener("click", async () => {
 function showProgress() {
   $("progressPanel").classList.remove("hidden");
   $("resultPanel").classList.add("hidden");
+  pitchObjectUrls.forEach((url) => URL.revokeObjectURL(url));
+  pitchObjectUrls.clear();
+  renderPitchOutputs(null);
+  if (resultObjectUrl) URL.revokeObjectURL(resultObjectUrl);
+  resultObjectUrl = null;
   $("progressPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
+function pitchLabel(pitch) {
+  return (pitch > 0 ? "+" : "") + pitch;
+}
+async function getPitchObjectUrl(jobId, variant) {
+  const key = jobId + ":" + variant.pitch_shift;
+  if (pitchObjectUrls.has(key)) return pitchObjectUrls.get(key);
+  const response = await apiFetch(variant.download_url);
+  if (!response.ok) throw new Error("音高 " + pitchLabel(variant.pitch_shift) + " 下载失败。");
+  const url = URL.createObjectURL(await response.blob());
+  pitchObjectUrls.set(key, url);
+  return url;
+}
+function renderPitchOutputs(job) {
+  const list = $("pitchOutputList");
+  const jobId = job && job.id ? job.id : null;
+  if (jobId !== pitchOutputJobId || pitchOutputCards.size === 0) {
+    pitchOutputJobId = jobId;
+    pitchOutputCards.clear();
+    list.replaceChildren();
+    for (let pitch = -12; pitch <= 12; pitch += 1) {
+      const card = document.createElement("article");
+      card.className = "pitch-output-card";
+      card.dataset.pitch = String(pitch);
+      const title = document.createElement("b");
+      title.textContent = pitchLabel(pitch) + " 半音" + (pitch === 0 ? " · 原调" : "");
+      const status = document.createElement("span");
+      status.className = "pitch-output-status is-waiting";
+      status.textContent = "待生成";
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.hidden = true;
+      const preview = document.createElement("button");
+      preview.type = "button";
+      preview.className = "button button-secondary pitch-preview-button hidden";
+      preview.textContent = "加载试听";
+      preview.addEventListener("click", async () => {
+        const variant = card._variant;
+        if (!card._jobId || !variant) return;
+        preview.disabled = true;
+        preview.textContent = "正在加载…";
+        try {
+          audio.src = await getPitchObjectUrl(card._jobId, variant);
+          audio.hidden = false;
+          preview.hidden = true;
+          await audio.play();
+        } catch (error) {
+          preview.disabled = false;
+          preview.textContent = "加载失败，重试";
+          console.error(error);
+        }
+      });
+      const download = document.createElement("a");
+      download.href = "#";
+      download.className = "pitch-download hidden";
+      download.textContent = "下载此版本";
+      download.addEventListener("click", async (event) => {
+        event.preventDefault();
+        const variant = card._variant;
+        if (!card._jobId || !variant) return;
+        try {
+          const link = document.createElement("a");
+          link.href = await getPitchObjectUrl(card._jobId, variant);
+          link.download = variant.filename || ("cover_pitch" + pitchLabel(variant.pitch_shift));
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+        } catch (error) {
+          alert(error.message);
+        }
+      });
+      card.append(title, status, audio, preview, download);
+      list.appendChild(card);
+      pitchOutputCards.set(pitch, { card, status, audio, preview, download, signature: "" });
+    }
+  }
+
+  const variants = (job && Array.isArray(job.pitch_variants)) ? job.pitch_variants : [];
+  const hasCompleteBatchData = variants.length === 25;
+  const legacySinglePitchJob = Boolean(job && !hasCompleteBatchData);
+  const legacyPitch = job ? Number(job.primary_pitch ?? job.pitch_shift ?? 0) : 0;
+  const legacyFilename = job && job.saved_path
+    ? String(job.saved_path).split(/[\\/]/).pop()
+    : "";
+  const variantsByPitch = new Map(variants.map((variant) => [variant.pitch_shift, variant]));
+  let completed = 0;
+  let running = 0;
+  let queued = 0;
+  let failed = 0;
+  let notGenerated = 0;
+  for (let pitch = -12; pitch <= 12; pitch += 1) {
+    let variant = variantsByPitch.get(pitch);
+    if (!variant && legacySinglePitchJob) {
+      if (pitch === legacyPitch && job.status === "completed" && job.download_url) {
+        variant = {
+          pitch_shift: pitch,
+          status: "completed",
+          download_url: job.download_url,
+          filename: legacyFilename,
+        };
+      } else if (pitch === legacyPitch && ["queued", "running"].includes(job.status)) {
+        variant = { pitch_shift: pitch, status: "legacy_running" };
+      } else if (pitch === legacyPitch && job.status === "failed") {
+        variant = { pitch_shift: pitch, status: "failed", error: job.error };
+      } else {
+        variant = { pitch_shift: pitch, status: "not_generated" };
+      }
+    }
+    if (!variant) {
+      variant = {
+        pitch_shift: pitch,
+        status: job ? "queued" : "waiting",
+        error: job && job.status === "failed" ? job.error : "",
+      };
+    }
+    const entry = pitchOutputCards.get(pitch);
+    const status = variant.status || "queued";
+    if (status === "completed" && variant.download_url) completed += 1;
+    else if (status === "running" || status === "legacy_running") running += 1;
+    else if (status === "failed") failed += 1;
+    else if (status === "not_generated") notGenerated += 1;
+    else if (job) queued += 1;
+    const signature = [status, variant.download_url || "", variant.filename || "", variant.error || ""].join("|");
+    if (entry.signature === signature) continue;
+    entry.signature = signature;
+    entry.card._jobId = jobId;
+    entry.card._variant = variant;
+    entry.status.className = "pitch-output-status";
+    entry.status.title = variant.error || "";
+    if (status === "completed" && variant.download_url) {
+      entry.status.textContent = "已完成";
+      entry.status.classList.add("is-completed");
+      entry.preview.hidden = Boolean(entry.audio.getAttribute("src"));
+      entry.preview.disabled = false;
+      entry.preview.textContent = "加载试听";
+      entry.download.textContent = "下载 " + pitchLabel(pitch) + " 半音";
+      entry.download.hidden = false;
+    } else {
+      entry.audio.hidden = true;
+      entry.preview.hidden = true;
+      entry.download.hidden = true;
+      if (status === "failed") {
+        entry.status.textContent = "生成失败";
+        entry.status.classList.add("is-failed");
+      } else if (status === "not_generated") {
+        entry.status.textContent = "本次未生成";
+        entry.status.classList.add("is-warning");
+      } else if (status === "running" || status === "legacy_running") {
+        entry.status.textContent = status === "legacy_running" ? "单版本任务处理中" : "合成中…";
+        entry.status.classList.add("is-running");
+      } else if (job) {
+        entry.status.textContent = "排队中";
+        entry.status.classList.add("is-waiting");
+      } else {
+        entry.status.textContent = "待生成";
+        entry.status.classList.add("is-waiting");
+      }
+    }
+  }
+  if (!job) {
+    $("pitchBatchSummary").textContent = "共 25 个版本：−12 至 +12 半音。提交歌曲后，每个版本完成即可试听和下载。";
+  } else if (legacySinglePitchJob) {
+    $("pitchBatchSummary").textContent =
+      "后端没有返回 25 音高批次数据：本次主成品 " +
+      (completed ? "已生成 " + pitchLabel(legacyPitch) + " 半音版本" : "尚未完成") +
+      "；其余 " + notGenerated + " 个版本本次未生成。更新 GPU 服务后需重新合成。";
+  } else {
+    $("pitchBatchSummary").textContent =
+      "已完成 " + completed + "/25；合成中 " + running + " 个，排队 " + queued + " 个" +
+      (failed ? "，失败 " + failed + " 个（可查看任务日志）" : "") +
+      "。下载文件名包含音高标记，例如 pitch-1st、pitch+1st、pitch0st。";
+  }
+}
+renderPitchOutputs(null);
 async function renderJobArtifacts(job) {
   const panel = $("artifactPanel");
   const list = $("artifactList");
@@ -856,6 +1034,7 @@ async function renderJob(job) {
   $("progressPercent").textContent = (job.progress || 0) + "%";
   $("progressBar").style.width = (job.progress || 0) + "%";
   $("jobLogs").textContent = (job.logs || []).join("\n") || "等待任务日志…";
+  renderPitchOutputs(job);
   await renderJobArtifacts(job);
   const isVideoJob = job.source_type === "video";
   const stages = isVideoJob
@@ -882,9 +1061,15 @@ async function renderJob(job) {
     if (pollTimer) clearTimeout(pollTimer);
     $("progressMessage").style.color = "#9be4d0";
     $("resultPanel").classList.remove("hidden");
-    const audioResponse = await apiFetch(job.download_url);
+    const variants = job.pitch_variants || [];
+    const primaryVariant = variants.find((variant) => variant.pitch_shift === job.primary_pitch)
+      || variants.find((variant) => variant.pitch_shift === 0 && variant.status === "completed")
+      || variants.find((variant) => variant.status === "completed");
+    const primaryUrl = (primaryVariant && primaryVariant.download_url) || job.download_url;
+    const audioResponse = await apiFetch(primaryUrl);
     if (!audioResponse.ok) throw new Error("成品下载失败，请检查服务器连接。");
     const audioBlob = await audioResponse.blob();
+    const primaryPitch = primaryVariant ? primaryVariant.pitch_shift : (job.primary_pitch || 0);
     $("makeMVBtn").disabled = false;
     const attachCover = () => window.dispatchEvent(new CustomEvent("cahngge:cover-ready", {detail:audioBlob}));
     attachCover();
@@ -893,9 +1078,11 @@ async function renderJob(job) {
     resultObjectUrl = URL.createObjectURL(audioBlob);
     $("resultAudio").src = resultObjectUrl;
     $("downloadBtn").href = resultObjectUrl;
-    $("downloadBtn").download = "若叶睦翻唱." + (job.output_format || "mp3");
+    $("downloadBtn").download = (primaryVariant && primaryVariant.filename)
+      || ("若叶睦翻唱_pitch" + pitchLabel(primaryPitch) + "st." + (job.output_format || "mp3"));
+    $("downloadBtn").innerHTML = "下载 " + pitchLabel(primaryPitch) + " 半音版本 <span>↓</span>";
     $("savedOutputPath").textContent = "服务器保存位置：工作区 / " + (job.saved_path || selectedOutputPath);
-    $("resultPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("pitchBatchPanel").scrollIntoView({ behavior: "smooth", block: "start" });
     $("convertBtn").disabled = false;
     resetConvertButton();
   }
@@ -925,7 +1112,6 @@ $("convertBtn").addEventListener("click", async () => {
   body.append("profile_id", "wakaba-mutsumi");
   body.append("source_is_vocal", $("vocalOnly").checked ? "true" : "false");
   body.append("output_vocal_only", $("outputVocalOnly").checked ? "true" : "false");
-  body.append("pitch_shift", $("pitchRange").value);
   if (profileEngine === "rvc") {
     const fields = ["formant_scale", "brightness_db", "warmth_db", "index_rate", "protect", "rms_mix_rate"];
     styleControls.forEach(([id], i) => body.append(fields[i], $(id).value));

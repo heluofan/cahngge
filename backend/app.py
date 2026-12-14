@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -67,6 +68,10 @@ RVC_INDEX = Path(os.getenv("MUTSUMI_RVC_INDEX", str(DATA_DIR / "models" / PROFIL
 ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 GPU_LOCK = threading.Semaphore(1)
+PITCH_SHIFTS = tuple(range(-12, 13))
+# Each pitch variant runs in a separate inference process. Cap the batch at the
+# requested eight concurrent workers; the remaining pitches stay queued.
+MAX_PARALLEL_PITCH_VARIANTS = 8
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 
@@ -141,6 +146,7 @@ def run_command(
     add_log(job_id, "$ " + " ".join(command))
     env = os.environ.copy()
     env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     process = subprocess.Popen(
         command,
         cwd=str(cwd) if cwd else str(ROOT),
@@ -585,7 +591,6 @@ async def create_conversion(
     profile_id: str = Form(PROFILE_ID),
     source_is_vocal: bool = Form(False),
     output_vocal_only: bool = Form(True),
-    pitch_shift: int = Form(0),
     formant_scale: float = Form(1.0),
     brightness_db: float = Form(0.0),
     warmth_db: float = Form(0.0),
@@ -593,7 +598,7 @@ async def create_conversion(
     protect: float = Form(0.40),
     rms_mix_rate: float = Form(0.25),
     f0_method: str = Form("rmvpe"),
-    artifact_guard: bool = Form(True),
+    artifact_guard: bool = Form(False),
     diffusion_steps: int = Form(40),
     output_format: str = Form("mp3"),
     output_dir: str = Form("outputs"),
@@ -610,8 +615,6 @@ async def create_conversion(
         raise HTTPException(status_code=400, detail="请先安装若叶睦 RVC 模型，或上传一次参考音频启用 Seed-VC 备用引擎。")
     if not rights_confirmed:
         raise HTTPException(status_code=400, detail="请确认你有权使用上传的歌曲及当前选择的角色音色资源。")
-    if pitch_shift < -12 or pitch_shift > 12:
-        raise HTTPException(status_code=400, detail="音高调整范围为 -12 到 +12 半音。")
     try:
         style = VoiceStyle(formant_scale, brightness_db, warmth_db, index_rate, protect, rms_mix_rate, f0_method)
     except ValueError as exc:
@@ -673,9 +676,13 @@ async def create_conversion(
             "source_type": "video" if is_video_upload else "audio",
             "output_mode": "vocal_only" if output_vocal_only else "vocal_plus_instrumental",
             "duration_seconds": round(duration, 2),
+            "output_format": output_format,
             "voice_style": style.as_dict(),
             "artifact_guard": artifact_guard,
-            "pitch_shift": pitch_shift,
+            "pitch_variants": {
+                str(pitch): {"pitch_shift": pitch, "status": "queued"}
+                for pitch in PITCH_SHIFTS
+            },
             "created_at": now_iso(),
             "updated_at": now_iso(),
             "logs": [],
@@ -690,7 +697,6 @@ async def create_conversion(
         engine,
         source_is_vocal,
         output_vocal_only,
-        pitch_shift,
         style,
         diffusion_steps,
         output_format,
@@ -698,6 +704,263 @@ async def create_conversion(
         artifact_guard,
     )
     return {"ok": True, "job_id": job_id, "status": "queued"}
+
+
+def pitch_label(pitch_shift: int) -> str:
+    return f"+{pitch_shift}" if pitch_shift > 0 else str(pitch_shift)
+
+
+def update_pitch_variant(job_id: str, pitch_shift: int, **changes: Any) -> None:
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            return
+        variants = job.setdefault("pitch_variants", {})
+        variant = variants.setdefault(
+            str(pitch_shift), {"pitch_shift": pitch_shift, "status": "queued"}
+        )
+        variant.update(changes)
+        finished = sum(
+            item.get("status") in {"completed", "failed"}
+            for item in variants.values()
+        )
+        running = [
+            pitch_label(int(pitch))
+            for pitch, item in variants.items()
+            if item.get("status") == "running"
+        ]
+        next_progress = min(96, 42 + int(54 * finished / len(PITCH_SHIFTS)))
+        job["progress"] = max(job.get("progress", 0), next_progress)
+        running_text = "、".join(running) if running else "等待下一批"
+        job["message"] = (
+            f"音高批量合成：{finished}/{len(PITCH_SHIFTS)} 个版本完成；"
+            f"当前处理 {running_text} 半音。"
+        )
+        job["updated_at"] = now_iso()
+
+
+def process_pitch_variant(
+    job_id: str,
+    pitch_shift: int,
+    job_dir: Path,
+    destination_dir: Path,
+    engine: str,
+    source_vocal_path: Path,
+    reference_path: Path,
+    instrumental_path: Path | None,
+    source_vocal_duration: float,
+    source_vocal_levels: dict[str, float],
+    instrumental_levels: dict[str, float] | None,
+    output_vocal_only: bool,
+    style: VoiceStyle,
+    diffusion_steps: int,
+    output_format: str,
+    display_name: str,
+    artifact_guard: bool,
+    fp16: str,
+) -> dict[str, Any]:
+    label = pitch_label(pitch_shift)
+    variant_dir = job_dir / "pitch-variants" / f"pitch_{label}"
+    variant_dir.mkdir(parents=True, exist_ok=True)
+    if engine == "rvc":
+        converted_vocal = variant_dir / "converted-vocal.wav"
+        run_command(
+            job_id,
+            [
+                str(RVC_PYTHON),
+                str(ROOT / "scripts" / "infer_mutsumi_rvc.py"),
+                "--model", str(RVC_MODEL),
+                "--index", str(RVC_INDEX),
+                "--input", str(source_vocal_path),
+                "--output", str(converted_vocal),
+                "--speaker-id", "0",
+                "--pitch", str(pitch_shift),
+                "--f0-method", style.f0_method,
+                "--index-rate", str(style.index_rate),
+                "--rms-mix-rate", str(style.rms_mix_rate),
+                "--protect", str(style.protect),
+                "--artifact-guard" if artifact_guard else "--no-artifact-guard",
+            ],
+            cwd=RVC_DIR,
+        )
+        if not converted_vocal.is_file():
+            raise RuntimeError(f"RVC 没有生成 {label} 半音版本。")
+        converted_vocal_levels = assert_audio_present(
+            job_id, f"RVC {label} 半音转换人声", converted_vocal
+        )
+        add_log(
+            job_id,
+            "[RVC 配置] Pallas 推理入口；RVC v2 / 40 kHz / "
+            f"{style.f0_method} / index={style.index_rate} / "
+            f"protect={style.protect} / RMS={style.rms_mix_rate} / pitch={label}。",
+        )
+    else:
+        converted_dir = variant_dir / "converted"
+        run_command(
+            job_id,
+            [
+                sys.executable,
+                str(SEEDVC_DIR / "inference.py"),
+                "--source", str(source_vocal_path),
+                "--target", str(reference_path),
+                "--output", str(converted_dir),
+                "--diffusion-steps", str(diffusion_steps),
+                "--length-adjust", "1.0",
+                "--inference-cfg-rate", "0.7",
+                "--f0-condition", "True",
+                "--auto-f0-adjust", "False",
+                "--semi-tone-shift", str(pitch_shift),
+                "--fp16", fp16,
+            ],
+            cwd=SEEDVC_DIR,
+        )
+        converted_candidates = sorted(
+            converted_dir.glob("*.wav"), key=lambda path: path.stat().st_mtime
+        )
+        if not converted_candidates:
+            raise RuntimeError(f"Seed-VC 没有生成 {label} 半音版本。")
+        converted_vocal = converted_candidates[-1]
+        converted_vocal_levels = assert_audio_present(
+            job_id, f"Seed-VC {label} 半音转换人声", converted_vocal
+        )
+
+    intermediate_paths = {"converted_vocal": str(converted_vocal)}
+    if engine == "rvc" and style.needs_postprocess:
+        styled_vocal = variant_dir / "styled-vocal.wav"
+        run_command(
+            job_id,
+            [
+                str(RVC_PYTHON), str(ROOT / "scripts" / "style_vocal.py"),
+                "--input", str(converted_vocal), "--output", str(styled_vocal),
+                "--formant-scale", str(style.formant_scale),
+                "--brightness-db", str(style.brightness_db),
+                "--warmth-db", str(style.warmth_db),
+            ],
+            cwd=ROOT,
+        )
+        converted_vocal_levels = assert_audio_present(
+            job_id, f"{label} 半音调节后人声", styled_vocal
+        )
+        intermediate_paths["styled_vocal"] = str(styled_vocal)
+        converted_vocal = styled_vocal
+        add_log(
+            job_id,
+            f"[音色调节 {label}] 共振峰 {style.formant_scale:.2f}×；"
+            f"亮度 {style.brightness_db:+.1f}dB；低频温暖度 {style.warmth_db:+.1f}dB。",
+        )
+
+    converted_duration = probe_duration(converted_vocal)
+    duration_tolerance = max(1.5, source_vocal_duration * 0.015)
+    if abs(converted_duration - source_vocal_duration) > duration_tolerance:
+        raise RuntimeError(
+            f"{label} 半音版本时长与原始人声不匹配："
+            f"原始 {source_vocal_duration:.2f}s，转换后 {converted_duration:.2f}s。"
+        )
+
+    vocal_gain_db = calculate_vocal_gain_db(
+        source_vocal_levels,
+        converted_vocal_levels,
+        instrumental_levels if not output_vocal_only else None,
+    )
+    instrumental_note = (
+        f"伴奏均值 {instrumental_levels['mean_db']:.1f}dB；"
+        if instrumental_levels is not None else "纯人声输入；"
+    )
+    add_log(
+        job_id,
+        f"[人声混音 {label}] 原始人声均值 {source_vocal_levels['mean_db']:.1f}dB，"
+        f"转换人声均值 {converted_vocal_levels['mean_db']:.1f}dB，"
+        f"{instrumental_note}自动补偿 {vocal_gain_db:+.1f}dB；"
+        "伴奏启用人声侧链闪避。",
+    )
+    requested_gain_db = source_vocal_levels["mean_db"] - converted_vocal_levels["mean_db"]
+    if abs(requested_gain_db) > 6.0:
+        add_log(
+            job_id,
+            f"[电平警告 {label}] 转换后人声与输入人声相差超过 6dB；"
+            "仅进行有限电平修正，不会用大幅增益掩盖转换伪影。",
+        )
+    if output_vocal_only:
+        add_log(job_id, f"[输出模式 {label}] 仅输出转换后人声，不混入原伴奏。")
+    elif instrumental_path is None:
+        add_log(
+            job_id,
+            f"[输出模式 {label}] 没有可用伴奏轨，因此本次只能输出转换后人声。",
+        )
+    wav_output = variant_dir / "cover.wav"
+    if instrumental_path is not None and not output_vocal_only:
+        mix_filter = (
+            "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[inst];"
+            f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"volume={vocal_gain_db:.1f}dB,"
+            f"apad=whole_dur={source_vocal_duration:.3f},"
+            f"atrim=duration={source_vocal_duration:.3f},asplit=2[voc_sc][voc];"
+            "[inst][voc_sc]sidechaincompress=threshold=0.012:ratio=3:"
+            "attack=15:release=250:makeup=1:link=average[ducked];"
+            "[ducked][voc]amix=inputs=2:duration=first:dropout_transition=2:"
+            "normalize=0,alimiter=limit=0.95,"
+            "loudnorm=I=-16:TP=-1.5:LRA=11[out]"
+        )
+        run_command(
+            job_id,
+            [
+                "ffmpeg", "-y",
+                "-i", str(instrumental_path), "-i", str(converted_vocal),
+                "-filter_complex", mix_filter, "-map", "[out]",
+                "-ar", "44100", "-ac", "2",
+                "-t", f"{source_vocal_duration:.3f}",
+                "-c:a", "pcm_s24le", str(wav_output),
+            ],
+        )
+    else:
+        run_command(
+            job_id,
+            [
+                "ffmpeg", "-y", "-i", str(converted_vocal),
+                "-af",
+                (
+                    f"volume={vocal_gain_db:.1f}dB,"
+                    f"apad=whole_dur={source_vocal_duration:.3f},"
+                    f"atrim=duration={source_vocal_duration:.3f},"
+                    "alimiter=limit=0.95"
+                ),
+                "-ar", "44100", "-ac", "2",
+                "-t", f"{source_vocal_duration:.3f}",
+                "-c:a", "pcm_s24le", str(wav_output),
+            ],
+        )
+    assert_audio_present(
+        job_id,
+        f"{label} 半音纯人声成品"
+        if output_vocal_only or instrumental_path is None else f"{label} 半音最终混音",
+        wav_output,
+    )
+
+    if output_format == "mp3":
+        final_output = variant_dir / "cover.mp3"
+        run_command(
+            job_id,
+            [
+                "ffmpeg", "-y", "-i", str(wav_output),
+                "-codec:a", "libmp3lame", "-b:a", "320k", str(final_output),
+            ],
+        )
+    else:
+        final_output = wav_output
+    assert_audio_present(job_id, f"{label} 半音最终导出", final_output)
+
+    destination_dir.mkdir(parents=True, exist_ok=True)
+    saved_output = destination_dir / (
+        f"{display_name}_wakaba-mutsumi_pitch{label}st_{job_id[:8]}.{output_format}"
+    )
+    shutil.copy2(final_output, saved_output)
+    return {
+        "pitch_shift": pitch_shift,
+        "filename": saved_output.name,
+        "output_path": str(saved_output),
+        "saved_path": workspace_relative(saved_output),
+        "intermediate_paths": intermediate_paths,
+    }
 
 
 def process_job(
@@ -708,22 +971,18 @@ def process_job(
     engine: str,
     source_is_vocal: bool,
     output_vocal_only: bool,
-    pitch_shift: int,
     style: VoiceStyle,
     diffusion_steps: int,
     output_format: str,
     display_name: str,
-    artifact_guard: bool = True,
+    artifact_guard: bool = False,
 ) -> None:
     job_dir = JOBS_DIR / job_id
     artifact_paths: dict[str, str] = {}
     try:
         with GPU_LOCK:
             update_job(
-                job_id,
-                status="running",
-                stage="preparing",
-                progress=5,
+                job_id, status="running", stage="preparing", progress=5,
                 message="正在准备音频。",
             )
             if engine == "seedvc" and not reference_path.is_file():
@@ -734,21 +993,17 @@ def process_job(
             gpu = get_gpu_info()
             device = "cuda" if gpu.get("cuda_available") else "cpu"
             fp16 = "True" if gpu.get("cuda_available") else "False"
-
             if source_path.suffix.lower() in VIDEO_EXTENSIONS:
                 extracted_audio = job_dir / "extracted-audio.wav"
                 update_job(
-                    job_id,
-                    stage="extracting",
-                    progress=12,
+                    job_id, stage="extracting", progress=12,
                     message="正在从视频中提取音轨（FFmpeg）。",
                 )
                 run_command(
                     job_id,
                     [
                         "ffmpeg", "-y", "-i", str(source_path),
-                        "-map", "0:a:0", "-vn",
-                        "-ac", "2", "-ar", "44100",
+                        "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "44100",
                         "-c:a", "pcm_s16le", str(extracted_audio),
                     ],
                     stage="extracting",
@@ -786,9 +1041,7 @@ def process_job(
                 source_vocal_levels = assert_audio_present(job_id, "输入纯人声", vocal_path)
             else:
                 update_job(
-                    job_id,
-                    stage="separating",
-                    progress=18,
+                    job_id, stage="separating", progress=18,
                     message=(
                         f"PyMSS BS-Roformer ({PYMSS_VOCAL_MODEL}) 正在提取人声。"
                         if engine == "rvc" and RVC_SEPARATOR == "pymss"
@@ -800,18 +1053,13 @@ def process_job(
                 )
                 separation_dir = job_dir / "separated"
                 if engine == "rvc" and RVC_SEPARATOR == "pymss":
-                    # Optional experimental separator; not the Pallas production default.
                     run_command(
                         job_id,
                         [
                             str(RVC_PYTHON), "-m", "tools.pymss.cli", "infer",
-                            PYMSS_VOCAL_MODEL,
-                            "--input", str(source_path),
-                            "--output", str(separation_dir),
-                            "--model-dir", str(PYMSS_MODEL_DIR),
-                            "--device", device,
-                            "--format", "wav",
-                            "--save-as-folder",
+                            PYMSS_VOCAL_MODEL, "--input", str(source_path),
+                            "--output", str(separation_dir), "--model-dir", str(PYMSS_MODEL_DIR),
+                            "--device", device, "--format", "wav", "--save-as-folder",
                             "--source", "hf-mirror",
                         ],
                         cwd=RVC_DIR,
@@ -832,8 +1080,7 @@ def process_job(
                     if not vocal_candidates:
                         produced = ", ".join(path.name for path in separated_files[:12]) or "没有 WAV 输出"
                         raise RuntimeError(
-                            "PyMSS BS-Roformer 没有生成可识别的人声文件。输出："
-                            + produced
+                            "PyMSS BS-Roformer 没有生成可识别的人声文件。输出：" + produced
                         )
                     vocal_path = max(vocal_candidates, key=lambda path: path.stat().st_size)
                     if instrumental_candidates:
@@ -847,19 +1094,13 @@ def process_job(
                         f"伴奏文件={instrumental_path.name if instrumental_path else '未生成'}。",
                     )
                 else:
-                    # Pallas-Bot-AI's singing pipeline uses Demucs hdemucs_mmi.
-                    # Keep the stems lossless WAV; do not encode an MP3 before RVC.
                     demucs_model = RVC_DEMUCS_MODEL if engine == "rvc" else DEMUCS_MODEL
                     run_command(
                         job_id,
                         [
-                            sys.executable, "-m", "demucs",
-                            "--two-stems=vocals",
-                            "-n", demucs_model,
-                            "--device", device,
-                            "--shifts", "1",
-                            "-o", str(separation_dir),
-                            str(source_path),
+                            sys.executable, "-m", "demucs", "--two-stems=vocals",
+                            "-n", demucs_model, "--device", device, "--shifts", "1",
+                            "-o", str(separation_dir), str(source_path),
                         ],
                         stage="separating",
                     )
@@ -870,10 +1111,7 @@ def process_job(
                         f"人声文件={vocal_path.name}；"
                         f"伴奏文件={instrumental_path.name if instrumental_path else '未生成'}。",
                     )
-
-                source_vocal_levels = assert_audio_present(
-                    job_id, "分离后人声", vocal_path
-                )
+                source_vocal_levels = assert_audio_present(job_id, "分离后人声", vocal_path)
 
             if instrumental_path is not None:
                 instrumental_levels = log_audio_diagnostics(
@@ -881,231 +1119,90 @@ def process_job(
                 )
                 artifact_paths["instrumental"] = str(instrumental_path)
             artifact_paths["source_vocal"] = str(vocal_path)
-            update_job(job_id, artifact_paths=artifact_paths)
+            update_job(job_id, artifact_paths=dict(artifact_paths))
             source_vocal_duration = probe_duration(vocal_path)
 
             update_job(
-                job_id,
-                stage="converting",
-                progress=42,
-                message="RVC 正在转换歌声音色。" if engine == "rvc" else "Seed-VC 正在转换歌声音色。",
-            )
-            if engine == "rvc":
-                converted_vocal = job_dir / "converted-vocal.wav"
-                run_command(
-                    job_id,
-                    [
-                        str(RVC_PYTHON),
-                        str(ROOT / "scripts" / "infer_mutsumi_rvc.py"),
-                        "--model", str(RVC_MODEL),
-                        "--index", str(RVC_INDEX),
-                        "--input", str(vocal_path),
-                        "--output", str(converted_vocal),
-                        "--speaker-id", "0",
-                        "--pitch", str(pitch_shift),
-                        "--f0-method", style.f0_method,
-                        "--index-rate", str(style.index_rate),
-                        "--rms-mix-rate", str(style.rms_mix_rate),
-                        "--protect", str(style.protect),
-                        "--artifact-guard" if artifact_guard else "--no-artifact-guard",
-                    ],
-                    cwd=RVC_DIR,
-                    stage="converting",
-                )
-                if not converted_vocal.is_file():
-                    raise RuntimeError("RVC 没有生成 WAV 输出文件。")
-                converted_vocal_levels = assert_audio_present(job_id, "RVC 转换人声", converted_vocal)
-                add_log(
-                    job_id,
-                    "[RVC 配置] 使用模型配套的 Pallas 推理入口；"
-                    f"RVC v2 / 40 kHz / {style.f0_method} / index={style.index_rate} / "
-                    f"protect={style.protect} / RMS={style.rms_mix_rate} / pitch={pitch_shift}。",
-                )
-            else:
-                converted_dir = job_dir / "converted"
-                run_command(
-                    job_id,
-                    [
-                        sys.executable,
-                        str(SEEDVC_DIR / "inference.py"),
-                        "--source", str(vocal_path),
-                        "--target", str(reference_path),
-                        "--output", str(converted_dir),
-                        "--diffusion-steps", str(diffusion_steps),
-                        "--length-adjust", "1.0",
-                        "--inference-cfg-rate", "0.7",
-                        "--f0-condition", "True",
-                        "--auto-f0-adjust", "False",
-                        "--semi-tone-shift", str(pitch_shift),
-                        "--fp16", fp16,
-                    ],
-                    cwd=SEEDVC_DIR,
-                    stage="converting",
-                )
-                converted_candidates = sorted(
-                    converted_dir.glob("*.wav"), key=lambda p: p.stat().st_mtime
-                )
-                if not converted_candidates:
-                    raise RuntimeError("Seed-VC 没有生成 WAV 输出文件。")
-                converted_vocal = converted_candidates[-1]
-                converted_vocal_levels = assert_audio_present(job_id, "Seed-VC 转换人声", converted_vocal)
-
-            artifact_paths["converted_vocal"] = str(converted_vocal)
-            update_job(job_id, artifact_paths=artifact_paths)
-            if engine == "rvc" and style.needs_postprocess:
-                styled_vocal = job_dir / "styled-vocal.wav"
-                update_job(job_id, stage="converting", progress=76, message="正在调节共振峰和音色。")
-                run_command(job_id, [
-                    str(RVC_PYTHON), str(ROOT / "scripts" / "style_vocal.py"),
-                    "--input", str(converted_vocal), "--output", str(styled_vocal),
-                    "--formant-scale", str(style.formant_scale),
-                    "--brightness-db", str(style.brightness_db),
-                    "--warmth-db", str(style.warmth_db),
-                ], cwd=ROOT, stage="converting")
-                converted_vocal_levels = assert_audio_present(job_id, "调节后人声", styled_vocal)
-                artifact_paths["styled_vocal"] = str(styled_vocal)
-                update_job(job_id, artifact_paths=artifact_paths)
-                converted_vocal = styled_vocal
-                add_log(job_id, f"[音色调节] 共振峰 {style.formant_scale:.2f}×；亮度 {style.brightness_db:+.1f}dB；低频温暖度 {style.warmth_db:+.1f}dB。")
-            converted_duration = probe_duration(converted_vocal)
-            duration_tolerance = max(1.5, source_vocal_duration * 0.015)
-            if abs(converted_duration - source_vocal_duration) > duration_tolerance:
-                raise RuntimeError(
-                    "转换后人声时长与原始人声不匹配："
-                    f"原始 {source_vocal_duration:.2f}s，转换后 {converted_duration:.2f}s。"
-                    "为避免伴奏继续播放而人声提前结束，已停止导出。"
-                )
-
-            vocal_gain_db = calculate_vocal_gain_db(
-                source_vocal_levels,
-                converted_vocal_levels,
-                instrumental_levels if not output_vocal_only else None,
-            )
-            instrumental_note = (
-                f"伴奏均值 {instrumental_levels['mean_db']:.1f}dB；"
-                if instrumental_levels is not None else "纯人声输入；"
-            )
-            add_log(
-                job_id,
-                f"[人声混音] 原始人声均值 {source_vocal_levels['mean_db']:.1f}dB，"
-                f"转换人声均值 {converted_vocal_levels['mean_db']:.1f}dB，"
-                f"{instrumental_note}自动补偿 {vocal_gain_db:+.1f}dB；"
-                "伴奏启用人声侧链闪避。",
-            )
-            requested_gain_db = source_vocal_levels["mean_db"] - converted_vocal_levels["mean_db"]
-            if abs(requested_gain_db) > 6.0:
-                add_log(
-                    job_id,
-                    "[电平警告] 转换后人声与输入人声相差超过 6dB；"
-                    "仅进行有限电平修正，不会用大幅增益掩盖转换伪影。",
-                )
-            if output_vocal_only:
-                add_log(job_id, "[输出模式] 仅输出转换后人声，不混入原伴奏。")
-            elif instrumental_path is None:
-                add_log(
-                    job_id,
-                    "[输出模式] 没有可用伴奏轨，因此本次只能输出转换后人声。",
-                )
-
-            update_job(
-                job_id,
-                stage="mixing",
-                progress=85,
+                job_id, stage="converting", progress=42,
                 message=(
-                    "正在导出纯人声成品。"
-                    if output_vocal_only or instrumental_path is None
-                    else "正在与原伴奏混音并导出。"
+                    f"正在生成 {len(PITCH_SHIFTS)} 个音高版本（−12 至 +12 半音）；"
+                    f"GPU 并发上限 {MAX_PARALLEL_PITCH_VARIANTS} 路。"
                 ),
             )
-            wav_output = job_dir / "cover.wav"
-            if instrumental_path is not None and not output_vocal_only:
-                mix_filter = (
-                    "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[inst];"
-                    f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-                    f"volume={vocal_gain_db:.1f}dB,"
-                    f"apad=whole_dur={source_vocal_duration:.3f},"
-                    f"atrim=duration={source_vocal_duration:.3f},asplit=2[voc_sc][voc];"
-                    "[inst][voc_sc]sidechaincompress=threshold=0.012:ratio=3:"
-                    "attack=15:release=250:makeup=1:link=average[ducked];"
-                    "[ducked][voc]amix=inputs=2:duration=first:dropout_transition=2:"
-                    "normalize=0,alimiter=limit=0.95,"
-                    "loudnorm=I=-16:TP=-1.5:LRA=11[out]"
-                )
-                run_command(
-                    job_id,
-                    [
-                        "ffmpeg", "-y",
-                        "-i", str(instrumental_path),
-                        "-i", str(converted_vocal),
-                        "-filter_complex", mix_filter,
-                        "-map", "[out]",
-                        "-ar", "44100", "-ac", "2",
-                        "-t", f"{source_vocal_duration:.3f}",
-                        "-c:a", "pcm_s24le",
-                        str(wav_output),
-                    ],
-                    stage="mixing",
-                )
-            else:
-                run_command(
-                    job_id,
-                    [
-                        "ffmpeg", "-y", "-i", str(converted_vocal),
-                        "-af",
-                        (
-                            f"volume={vocal_gain_db:.1f}dB,"
-                            f"apad=whole_dur={source_vocal_duration:.3f},"
-                            f"atrim=duration={source_vocal_duration:.3f},"
-                            "alimiter=limit=0.95"
-                        ),
-                        "-ar", "44100", "-ac", "2",
-                        "-t", f"{source_vocal_duration:.3f}",
-                        "-c:a", "pcm_s24le",
-                        str(wav_output),
-                    ],
-                    stage="mixing",
-                )
+            def run_variant(pitch_shift: int) -> dict[str, Any] | None:
+                update_pitch_variant(job_id, pitch_shift, status="running")
+                try:
+                    return process_pitch_variant(
+                        job_id, pitch_shift, job_dir, destination_dir, engine,
+                        vocal_path, reference_path, instrumental_path,
+                        source_vocal_duration, source_vocal_levels, instrumental_levels,
+                        output_vocal_only, style, diffusion_steps, output_format,
+                        display_name, artifact_guard, fp16,
+                    )
+                except Exception as exc:
+                    add_log(job_id, f"[音高 {pitch_label(pitch_shift)}] 生成失败：{exc}")
+                    update_pitch_variant(
+                        job_id, pitch_shift, status="failed", error=str(exc)
+                    )
+                    return None
 
-            assert_audio_present(
-                job_id,
-                "纯人声成品" if output_vocal_only or instrumental_path is None else "最终混音",
-                wav_output,
+            completed_variants: dict[int, dict[str, Any]] = {}
+            with ThreadPoolExecutor(max_workers=MAX_PARALLEL_PITCH_VARIANTS) as executor:
+                futures = {
+                    executor.submit(run_variant, pitch_shift): pitch_shift
+                    for pitch_shift in PITCH_SHIFTS
+                }
+                for future in as_completed(futures):
+                    pitch_shift = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception as exc:
+                        add_log(job_id, f"[音高 {pitch_label(pitch_shift)}] 生成失败：{exc}")
+                        update_pitch_variant(
+                            job_id, pitch_shift, status="failed", error=str(exc)
+                        )
+                        continue
+                    if result is None:
+                        continue
+                    completed_variants[pitch_shift] = result
+                    if pitch_shift == 0:
+                        artifact_paths.update(result["intermediate_paths"])
+                        update_job(job_id, artifact_paths=dict(artifact_paths))
+                    update_pitch_variant(
+                        job_id,
+                        pitch_shift,
+                        status="completed",
+                        filename=result["filename"],
+                        output_path=result["output_path"],
+                        saved_path=result["saved_path"],
+                    )
+
+            if not completed_variants:
+                raise RuntimeError("全部 25 个音高版本均生成失败，请检查任务日志。")
+            primary_pitch = 0 if 0 in completed_variants else min(
+                completed_variants, key=lambda pitch: (abs(pitch), pitch)
             )
-
-            if output_format == "mp3":
-                final_output = job_dir / "cover.mp3"
-                run_command(
-                    job_id,
-                    [
-                        "ffmpeg", "-y", "-i", str(wav_output),
-                        "-codec:a", "libmp3lame", "-b:a", "320k",
-                        str(final_output),
-                    ],
-                    stage="exporting",
-                )
-            else:
-                final_output = wav_output
-
-            assert_audio_present(job_id, "最终导出", final_output)
-
-            destination_dir.mkdir(parents=True, exist_ok=True)
-            saved_output = destination_dir / (
-                f"{display_name}_wakaba-mutsumi_{job_id[:8]}.{output_format}"
+            primary = completed_variants[primary_pitch]
+            failed_count = len(PITCH_SHIFTS) - len(completed_variants)
+            message = (
+                f"已生成 {len(completed_variants)}/{len(PITCH_SHIFTS)} 个音高版本，"
+                f"文件保存在服务器工作区/{workspace_relative(destination_dir)}。"
             )
-            shutil.copy2(final_output, saved_output)
-
+            if failed_count:
+                message += f"另有 {failed_count} 个版本失败，可查看日志。"
             update_job(
                 job_id,
                 status="completed",
                 stage="completed",
                 progress=100,
-                message=f"翻唱生成完成，已保存到服务器工作区/{workspace_relative(destination_dir)}。",
-                output_path=str(saved_output),
+                message=message,
+                output_path=primary["output_path"],
                 output_format=output_format,
                 output_mode="vocal_only" if output_vocal_only or instrumental_path is None else "vocal_plus_instrumental",
-                artifact_paths=artifact_paths,
+                artifact_paths=dict(artifact_paths),
                 download_url=f"/api/jobs/{job_id}/download",
-                saved_path=workspace_relative(saved_output),
+                saved_path=primary["saved_path"],
+                primary_pitch=primary_pitch,
             )
     except Exception as exc:
         add_log(job_id, f"ERROR: {exc}")
@@ -1131,9 +1228,27 @@ def get_job(job_id: str) -> dict[str, Any]:
         payload = {
             key: value
             for key, value in job.items()
-            if key not in {"output_path", "artifact_paths"}
+            if key not in {"output_path", "artifact_paths", "pitch_variants"}
         }
         artifact_paths = dict(job.get("artifact_paths") or {})
+        pitch_variants = {
+            str(pitch): dict(variant)
+            for pitch, variant in (job.get("pitch_variants") or {}).items()
+        }
+    payload["pitch_variants"] = []
+    for pitch_shift in PITCH_SHIFTS:
+        variant = pitch_variants.get(str(pitch_shift), {})
+        output_path = Path(variant["output_path"]) if variant.get("output_path") else None
+        item = {
+            "pitch_shift": pitch_shift,
+            "status": variant.get("status", "queued"),
+            "filename": variant.get("filename"),
+            "saved_path": variant.get("saved_path"),
+            "error": variant.get("error"),
+        }
+        if output_path is not None and output_path.is_file():
+            item["download_url"] = f"/api/jobs/{job_id}/pitches/{pitch_shift}/download"
+        payload["pitch_variants"].append(item)
     payload["artifacts"] = {
         name: f"/api/jobs/{job_id}/artifacts/{name}"
         for name, path in artifact_paths.items()
@@ -1168,6 +1283,22 @@ def download_job_artifact(job_id: str, artifact_name: str) -> FileResponse:
     )
 
 
+@app.get("/api/jobs/{job_id}/pitches/{pitch_shift}/download")
+def download_pitch_variant(job_id: str, pitch_shift: int) -> FileResponse:
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id) or pitch_shift not in PITCH_SHIFTS:
+        raise HTTPException(status_code=404, detail="音高版本不存在。")
+    with JOBS_LOCK:
+        job = JOBS.get(job_id)
+        variant = dict((job or {}).get("pitch_variants", {}).get(str(pitch_shift), {}))
+        output_format = (job or {}).get("output_format", "mp3")
+    path = Path(variant["output_path"]) if variant.get("output_path") else None
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="该音高版本尚未生成。")
+    media_type = "audio/mpeg" if output_format == "mp3" else "audio/wav"
+    filename = variant.get("filename") or f"{PROFILE_NAME}_pitch{pitch_label(pitch_shift)}st.{output_format}"
+    return FileResponse(path, media_type=media_type, filename=filename)
+
+
 @app.get("/api/jobs/{job_id}/download")
 def download_job(job_id: str) -> FileResponse:
     if not re.fullmatch(r"[0-9a-f]{32}", job_id):
@@ -1183,5 +1314,5 @@ def download_job(job_id: str) -> FileResponse:
     return FileResponse(
         output_path,
         media_type=media_type,
-        filename=f"{PROFILE_NAME}_{display_name}.{output_format}",
+        filename=output_path.name,
     )

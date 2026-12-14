@@ -226,7 +226,7 @@ def run_inference(args: argparse.Namespace) -> None:
         if args.resample_sr >= 16000 and args.resample_sr != target_sr
         else target_sr
     )
-    if getattr(args, "artifact_guard", True) and args.f0_method == "rmvpe":
+    if getattr(args, "artifact_guard", False) and args.f0_method == "rmvpe":
         from backend.rvc_guard import GuardedPitch
 
         class GuardedPipeline(GuardedPitch, Pipeline):
@@ -254,8 +254,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pitch", type=int, default=0)
     parser.add_argument("--f0-method", choices=("rmvpe", "pm", "fcpe"), default="rmvpe")
     parser.add_argument(
-        "--artifact-guard", action=argparse.BooleanOptionalAction, default=True,
-        help="Local high-note and unvoiced repair (RMVPE only); disable for baseline.",
+        "--artifact-guard", action=argparse.BooleanOptionalAction, default=False,
+        help="Local high-note and unvoiced repair (RMVPE only); enabled explicitly.",
     )
     parser.add_argument("--index-rate", type=float, default=0.55)
     parser.add_argument("--protect", type=float, default=0.40)
