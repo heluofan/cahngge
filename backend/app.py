@@ -69,9 +69,12 @@ ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 GPU_LOCK = threading.Semaphore(1)
 PITCH_SHIFTS = tuple(range(-12, 13))
-# Each pitch variant runs in a separate inference process. Cap the batch at the
-# requested eight concurrent workers; the remaining pitches stay queued.
+# Each pitch variant runs in a separate inference process. Eight is the ceiling;
+# the per-job worker count is reduced according to free VRAM on the selected GPU.
 MAX_PARALLEL_PITCH_VARIANTS = 8
+PITCH_WORKER_VRAM_BUDGET_MB = 8 * 1024
+PITCH_WORKER_VRAM_RESERVE_MB = 4 * 1024
+MIN_PITCH_WORKER_FREE_VRAM_MB = 12 * 1024
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 
@@ -393,6 +396,37 @@ def get_gpu_info() -> dict[str, Any]:
         }
     except Exception as exc:
         return {"cuda_available": False, "gpu_names": [], "error": str(exc)}
+
+
+def get_pitch_worker_limit() -> tuple[int, int | None]:
+    """Choose a safe batch concurrency from free VRAM on the selected physical GPU."""
+    gpu_id = os.getenv("GPU_ID", "2").strip()
+    if not gpu_id.isdigit() or not shutil.which("nvidia-smi"):
+        return 1, None
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi", "--id", gpu_id,
+                "--query-gpu=memory.free", "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        free_mb = int(result.stdout.strip().splitlines()[0]) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        free_mb = None
+    if free_mb is None:
+        return 1, None
+    if free_mb < MIN_PITCH_WORKER_FREE_VRAM_MB:
+        raise RuntimeError(
+            f"GPU {gpu_id} 当前仅剩 {free_mb / 1024:.1f} GB 显存；"
+            f"至少需要 {MIN_PITCH_WORKER_FREE_VRAM_MB / 1024:.0f} GB 才开始 RVC 批量推理。"
+        )
+    usable_mb = max(0, free_mb - PITCH_WORKER_VRAM_RESERVE_MB)
+    workers = max(1, min(MAX_PARALLEL_PITCH_VARIANTS, usable_mb // PITCH_WORKER_VRAM_BUDGET_MB))
+    return workers, free_mb
 
 
 def workspace_path(relative_path: str = ".") -> Path:
@@ -732,9 +766,10 @@ def update_pitch_variant(job_id: str, pitch_shift: int, **changes: Any) -> None:
         next_progress = min(96, 42 + int(54 * finished / len(PITCH_SHIFTS)))
         job["progress"] = max(job.get("progress", 0), next_progress)
         running_text = "、".join(running) if running else "等待下一批"
+        worker_limit = job.get("pitch_parallel_limit", MAX_PARALLEL_PITCH_VARIANTS)
         job["message"] = (
             f"音高批量合成：{finished}/{len(PITCH_SHIFTS)} 个版本完成；"
-            f"当前处理 {running_text} 半音。"
+            f"当前处理 {running_text} 半音；并发上限 {worker_limit} 路。"
         )
         job["updated_at"] = now_iso()
 
@@ -993,6 +1028,8 @@ def process_job(
             gpu = get_gpu_info()
             device = "cuda" if gpu.get("cuda_available") else "cpu"
             fp16 = "True" if gpu.get("cuda_available") else "False"
+            # Fail early when the selected card cannot safely start a conversion batch.
+            get_pitch_worker_limit()
             if source_path.suffix.lower() in VIDEO_EXTENSIONS:
                 extracted_audio = job_dir / "extracted-audio.wav"
                 update_job(
@@ -1122,11 +1159,23 @@ def process_job(
             update_job(job_id, artifact_paths=dict(artifact_paths))
             source_vocal_duration = probe_duration(vocal_path)
 
+            worker_limit, free_vram_mb = get_pitch_worker_limit()
+            worker_message = (
+                f"根据可用显存启用 {worker_limit} 路并发（上限 {MAX_PARALLEL_PITCH_VARIANTS} 路）"
+                if free_vram_mb is None
+                else (
+                    f"可用显存 {free_vram_mb / 1024:.1f} GB，启用 {worker_limit} 路并发"
+                    f"（上限 {MAX_PARALLEL_PITCH_VARIANTS} 路）"
+                )
+            )
+            update_job(job_id, pitch_parallel_limit=worker_limit)
+            add_log(job_id, f"[批量音高] {worker_message}。")
+
             update_job(
                 job_id, stage="converting", progress=42,
                 message=(
                     f"正在生成 {len(PITCH_SHIFTS)} 个音高版本（−12 至 +12 半音）；"
-                    f"GPU 并发上限 {MAX_PARALLEL_PITCH_VARIANTS} 路。"
+                    f"{worker_message}。"
                 ),
             )
             def run_variant(pitch_shift: int) -> dict[str, Any] | None:
@@ -1147,7 +1196,7 @@ def process_job(
                     return None
 
             completed_variants: dict[int, dict[str, Any]] = {}
-            with ThreadPoolExecutor(max_workers=MAX_PARALLEL_PITCH_VARIANTS) as executor:
+            with ThreadPoolExecutor(max_workers=worker_limit) as executor:
                 futures = {
                     executor.submit(run_variant, pitch_shift): pitch_shift
                     for pitch_shift in PITCH_SHIFTS
