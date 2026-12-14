@@ -63,7 +63,9 @@ function setMessage(node, message, isError) {
   node.classList.toggle("error", Boolean(isError));
 }
 function resetConvertButton() {
-  $("convertBtn").innerHTML = "<span>♫</span> 生成 25 个音高版本 <span class='button-arrow'>→</span>";
+  $("convertBtn").innerHTML =
+    "<span>♫</span> <span id='convertBtnText'>" + convertButtonLabel() +
+    "</span> <span class='button-arrow'>→</span>";
 }
 function setHealth(ready, message) {
   $("healthDot").parentElement.classList.toggle("ready", Boolean(ready));
@@ -247,6 +249,7 @@ function updateConvertButton() {
   if (!serverConnected) missing.push("连接 GPU 服务器");
   if (!sourceFile) missing.push("上传歌曲或视频");
   if (!profileReady) missing.push("等待角色模型就绪");
+  if (!pitchSelection.size) missing.push("勾选要生成的音高");
   const ready = missing.length === 0;
   $("convertBtn").disabled = !ready;
   const hint = $("convertHint");
@@ -804,6 +807,86 @@ function showProgress() {
   resultObjectUrl = null;
   $("progressPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
+// 音高选择：只把勾选的半音发给服务器，没勾的不跑 GPU。
+// 选择记在 localStorage，刷新页面不会丢。
+const PITCH_OPTIONS = Array.from({ length: 25 }, (_, index) => index - 12);
+const PITCH_STORAGE_KEY = "cahngge.pitch.selection";
+let pitchSelection = new Set([0]);
+
+function sortedPitchSelection() {
+  return [...pitchSelection].sort((a, b) => Math.abs(a) - Math.abs(b) || a - b);
+}
+function loadPitchSelection() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PITCH_STORAGE_KEY) || "null");
+    if (Array.isArray(raw)) {
+      const picked = raw.filter((value) => PITCH_OPTIONS.includes(value));
+      if (picked.length) pitchSelection = new Set(picked);
+    }
+  } catch (error) {
+    // 隐私模式或存储被禁用时用默认值即可。
+  }
+}
+function savePitchSelection() {
+  try {
+    localStorage.setItem(PITCH_STORAGE_KEY, JSON.stringify(sortedPitchSelection()));
+  } catch (error) {
+    // 写入失败不影响本次使用。
+  }
+}
+function convertButtonLabel() {
+  const count = pitchSelection.size;
+  return count ? "生成 " + count + " 个音高版本" : "请先勾选音高";
+}
+function buildPitchChips() {
+  const box = $("pitchChips");
+  if (!box || box.childElementCount) return;
+  for (const pitch of PITCH_OPTIONS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "pitch-chip";
+    chip.dataset.pitch = String(pitch);
+    chip.textContent = pitchLabel(pitch);
+    chip.title = pitch === 0 ? "原调" : pitchLabel(pitch) + " 半音";
+    chip.addEventListener("click", () => {
+      if (pitchSelection.has(pitch)) pitchSelection.delete(pitch);
+      else pitchSelection.add(pitch);
+      savePitchSelection();
+      paintPitchSelection();
+    });
+    box.appendChild(chip);
+  }
+}
+function paintPitchSelection() {
+  const count = pitchSelection.size;
+  for (const chip of document.querySelectorAll("#pitchChips .pitch-chip")) {
+    chip.classList.toggle("is-on", pitchSelection.has(Number(chip.dataset.pitch)));
+  }
+  $("pitchCountLabel").textContent = count ? count + " 个版本" : "未选择";
+  const text = $("convertBtnText");
+  if (text) text.textContent = convertButtonLabel();
+  updateConvertButton();
+}
+function applyPitchPreset(preset) {
+  if (preset === "all") {
+    pitchSelection = new Set(PITCH_OPTIONS);
+  } else if (preset === "none") {
+    pitchSelection = new Set();
+  } else {
+    const span = Math.abs(Number(preset) || 0);
+    pitchSelection = new Set();
+    for (let offset = -span; offset <= span; offset += 1) pitchSelection.add(offset);
+  }
+  savePitchSelection();
+  paintPitchSelection();
+}
+for (const button of document.querySelectorAll(".pitch-preset")) {
+  button.addEventListener("click", () => applyPitchPreset(button.dataset.pitchPreset));
+}
+loadPitchSelection();
+buildPitchChips();
+paintPitchSelection();
+
 function pitchLabel(pitch) {
   return (pitch > 0 ? "+" : "") + pitch;
 }
@@ -819,11 +902,18 @@ async function getPitchObjectUrl(jobId, variant) {
 function renderPitchOutputs(job) {
   const list = $("pitchOutputList");
   const jobId = job && job.id ? job.id : null;
-  if (jobId !== pitchOutputJobId || pitchOutputCards.size === 0) {
-    pitchOutputJobId = jobId;
+  const variants = (job && Array.isArray(job.pitch_variants)) ? job.pitch_variants : [];
+  // 有任务数据就按任务里勾选过的半音渲染；还没提交时按当前勾选预览。
+  const pitches = variants.length
+    ? variants.map((variant) => variant.pitch_shift)
+        .sort((a, b) => Math.abs(a) - Math.abs(b) || a - b)
+    : sortedPitchSelection();
+  const layoutKey = (jobId || "none") + "|" + pitches.join(",");
+  if (layoutKey !== pitchOutputJobId || pitchOutputCards.size === 0) {
+    pitchOutputJobId = layoutKey;
     pitchOutputCards.clear();
     list.replaceChildren();
-    for (let pitch = -12; pitch <= 12; pitch += 1) {
+    for (const pitch of pitches) {
       const card = document.createElement("article");
       card.className = "pitch-output-card";
       card.dataset.pitch = String(pitch);
@@ -884,9 +974,8 @@ function renderPitchOutputs(job) {
     }
   }
 
-  const variants = (job && Array.isArray(job.pitch_variants)) ? job.pitch_variants : [];
-  const hasCompleteBatchData = variants.length === 25;
-  const legacySinglePitchJob = Boolean(job && !hasCompleteBatchData);
+  // 老版本后端没有 pitch_variants，才走"只有一个主成品"的兼容分支。
+  const legacySinglePitchJob = Boolean(job) && variants.length === 0;
   const legacyPitch = job ? Number(job.primary_pitch ?? job.pitch_shift ?? 0) : 0;
   const legacyFilename = job && job.saved_path
     ? String(job.saved_path).split(/[\\/]/).pop()
@@ -897,7 +986,7 @@ function renderPitchOutputs(job) {
   let queued = 0;
   let failed = 0;
   let notGenerated = 0;
-  for (let pitch = -12; pitch <= 12; pitch += 1) {
+  for (const pitch of pitches) {
     let variant = variantsByPitch.get(pitch);
     if (!variant && legacySinglePitchJob) {
       if (pitch === legacyPitch && job.status === "completed" && job.download_url) {
@@ -1010,16 +1099,22 @@ function renderPitchOutputs(job) {
       archiveButton.disabled = false;
     }
   };
+  const total = pitches.length;
+  $("pitchBatchTitle").textContent = total ? "音高版本 · " + total + " 个" : "音高版本";
+  $("pitchTotalBadge").textContent = total + " TRACKS";
   if (!job) {
-    $("pitchBatchSummary").textContent = "共 25 个版本：−12 至 +12 半音。提交歌曲后，每个版本完成即可试听和下载。";
+    $("pitchBatchSummary").textContent = total
+      ? "本次将生成 " + total + " 个版本：" + pitches.map(pitchLabel).join("、") +
+        "。提交歌曲后，每个版本完成即可试听和下载。"
+      : "还没有勾选音高。请在上方选择要生成的半音。";
   } else if (legacySinglePitchJob) {
     $("pitchBatchSummary").textContent =
-      "后端没有返回 25 音高批次数据：本次主成品 " +
+      "后端没有返回音高批次数据：本次主成品 " +
       (completed ? "已生成 " + pitchLabel(legacyPitch) + " 半音版本" : "尚未完成") +
-      "；其余 " + notGenerated + " 个版本本次未生成。更新 GPU 服务后需重新合成。";
+      "。更新 GPU 服务后需重新合成。";
   } else {
     $("pitchBatchSummary").textContent =
-      "已完成 " + completed + "/25；合成中 " + running + " 个，排队 " + queued + " 个" +
+      "已完成 " + completed + "/" + total + "；合成中 " + running + " 个，排队 " + queued + " 个" +
       (failed ? "，失败 " + failed + " 个（可查看任务日志）" : "") +
       "。下载文件名包含音高标记，例如 pitch-1st、pitch+1st、pitch0st。";
   }
@@ -1151,6 +1246,10 @@ async function pollJob(jobId) {
 }
 $("convertBtn").addEventListener("click", async () => {
   if (!serverConnected || !sourceFile || !profileReady) return;
+  if (!pitchSelection.size) {
+    alert("请先在上方勾选要生成的音高。");
+    return;
+  }
   const button = $("convertBtn");
   button.disabled = true;
   button.innerHTML = "<span>♫</span> 正在上传歌曲…";
@@ -1168,6 +1267,7 @@ $("convertBtn").addEventListener("click", async () => {
   body.append("diffusion_steps", $("stepsRange").value);
   body.append("output_format", document.querySelector('input[name="format"]:checked').value);
   body.append("output_dir", selectedOutputPath);
+  body.append("pitches", sortedPitchSelection().join(","));
   body.append("rights_confirmed", "true");
   try {
     const response = await apiFetch("/api/convert", { method: "POST", body });

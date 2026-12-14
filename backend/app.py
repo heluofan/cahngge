@@ -75,6 +75,29 @@ ALLOWED_EXTENSIONS = {".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 GPU_LOCK = threading.Semaphore(1)
 PITCH_SHIFTS = tuple(range(-12, 13))
+# 默认只出原调；要别的半音由前端勾选后通过 pitches 字段传进来。
+DEFAULT_PITCHES = (0,)
+
+
+def parse_pitch_selection(raw: str | None) -> tuple[int, ...]:
+    """把 "0,-2,+3" 解析成去重、按离原调远近排序的半音元组。"""
+    text = (raw or "").replace("，", ",").replace(";", ",").replace(" ", ",")
+    picked: set[int] = set()
+    for chunk in text.split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        try:
+            value = int(chunk.lstrip("+"))
+        except ValueError as exc:
+            raise ValueError(f"半音值「{chunk}」不是整数。") from exc
+        if value not in PITCH_SHIFTS:
+            raise ValueError(f"半音值 {value} 超出 −12 到 +12 的范围。")
+        picked.add(value)
+    if not picked:
+        raise ValueError("请至少勾选一个要生成的半音。")
+    return tuple(sorted(picked, key=lambda pitch: (abs(pitch), pitch)))
+
 # One conversion job per API process; each GPU wave is admitted by free VRAM.
 JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
@@ -534,6 +557,8 @@ def health() -> dict[str, Any]:
         "pitch_batch_size": len(PITCH_SHIFTS),
         "pitch_batch_min_semitones": min(PITCH_SHIFTS),
         "pitch_batch_max_semitones": max(PITCH_SHIFTS),
+        "pitch_options": list(PITCH_SHIFTS),
+        "default_pitches": list(DEFAULT_PITCHES),
         "max_parallel_pitch_variants": MAX_PARALLEL_PITCH_VARIANTS,
         "ffmpeg": shutil.which("ffmpeg") is not None,
         "ffprobe": shutil.which("ffprobe") is not None,
@@ -656,6 +681,7 @@ async def create_conversion(
     diffusion_steps: int = Form(40),
     output_format: str = Form("mp3"),
     output_dir: str = Form("outputs"),
+    pitches: str = Form("0"),
     rights_confirmed: bool = Form(False),
 ) -> dict[str, Any]:
     if profile_id != PROFILE_ID:
@@ -679,6 +705,10 @@ async def create_conversion(
         raise HTTPException(status_code=400, detail="扩散步数范围为 20 到 60。")
     if output_format not in {"wav", "mp3"}:
         raise HTTPException(status_code=400, detail="输出格式仅支持 WAV 或 MP3。")
+    try:
+        pitch_selection = parse_pitch_selection(pitches)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     destination_dir = workspace_path(output_dir)
     if not destination_dir.exists() or not destination_dir.is_dir():
         raise HTTPException(status_code=400, detail="请选择服务器工作区中已经存在的输出文件夹。")
@@ -733,9 +763,10 @@ async def create_conversion(
             "output_format": output_format,
             "voice_style": style.as_dict(),
             "artifact_guard": artifact_guard,
+            "pitches": list(pitch_selection),
             "pitch_variants": {
                 str(pitch): {"pitch_shift": pitch, "status": "queued"}
-                for pitch in PITCH_SHIFTS
+                for pitch in pitch_selection
             },
             "created_at": now_iso(),
             "updated_at": now_iso(),
@@ -756,12 +787,21 @@ async def create_conversion(
         output_format,
         display_name,
         artifact_guard,
+        pitch_selection,
     )
-    return {"ok": True, "job_id": job_id, "status": "queued"}
+    return {"ok": True, "job_id": job_id, "status": "queued", "pitches": list(pitch_selection)}
 
 
 def pitch_label(pitch_shift: int) -> str:
     return f"+{pitch_shift}" if pitch_shift > 0 else str(pitch_shift)
+
+
+def pitch_selection_text(pitches: tuple[int, ...]) -> str:
+    """进度提示用：少量就逐个列，多了只给区间和个数。"""
+    if len(pitches) <= 8:
+        return "、".join(pitch_label(pitch) for pitch in pitches) + " 半音"
+    return (f"{pitch_label(min(pitches))} 至 {pitch_label(max(pitches))} "
+            f"共 {len(pitches)} 个半音")
 
 
 def update_pitch_variant(job_id: str, pitch_shift: int, **changes: Any) -> None:
@@ -783,12 +823,13 @@ def update_pitch_variant(job_id: str, pitch_shift: int, **changes: Any) -> None:
             for pitch, item in variants.items()
             if item.get("status") == "running"
         ]
-        next_progress = min(96, 42 + int(54 * finished / len(PITCH_SHIFTS)))
+        total_variants = max(1, len(variants))
+        next_progress = min(96, 42 + int(54 * finished / total_variants))
         job["progress"] = max(job.get("progress", 0), next_progress)
         running_text = "、".join(running) if running else "等待下一批"
         worker_limit = job.get("pitch_parallel_limit", MAX_PARALLEL_PITCH_VARIANTS)
         job["message"] = (
-            f"音高批量合成：{finished}/{len(PITCH_SHIFTS)} 个版本完成；"
+            f"音高批量合成：{finished}/{total_variants} 个版本完成；"
             f"当前处理 {running_text} 半音；并发上限 {worker_limit} 路。"
         )
         job["updated_at"] = now_iso()
@@ -1031,7 +1072,9 @@ def process_job(
     output_format: str,
     display_name: str,
     artifact_guard: bool = False,
+    pitches: tuple[int, ...] = DEFAULT_PITCHES,
 ) -> None:
+    pitches = tuple(pitches) or DEFAULT_PITCHES
     job_dir = JOBS_DIR / job_id
     artifact_paths: dict[str, str] = {}
     try:
@@ -1190,7 +1233,7 @@ def process_job(
             update_job(
                 job_id, stage="converting", progress=42,
                 message=(
-                    f"正在生成 {len(PITCH_SHIFTS)} 个音高版本（−12 至 +12 半音）；"
+                    f"正在生成 {len(pitches)} 个音高版本（{pitch_selection_text(pitches)}）；"
                     f"{worker_message}。"
                 ),
             )
@@ -1205,7 +1248,7 @@ def process_job(
                 )
 
             completed_variants: dict[int, dict[str, Any]] = {}
-            pending = sorted(PITCH_SHIFTS, key=lambda pitch: (abs(pitch), pitch))
+            pending = sorted(pitches, key=lambda pitch: (abs(pitch), pitch))
             retried: set[int] = set()
             serial_only = False
             # Do not enqueue all 25 into an executor: recheck VRAM before each
@@ -1254,28 +1297,30 @@ def process_job(
                 pending = sorted(retry_wave, key=lambda pitch: (abs(pitch), pitch)) + pending
 
             if not completed_variants:
-                raise RuntimeError("全部 25 个音高版本均生成失败，请检查任务日志。")
+                raise RuntimeError(f"全部 {len(pitches)} 个音高版本均生成失败，请检查任务日志。")
             primary_pitch = 0 if 0 in completed_variants else min(
                 completed_variants, key=lambda pitch: (abs(pitch), pitch)
             )
             primary = completed_variants[primary_pitch]
-            failed_count = len(PITCH_SHIFTS) - len(completed_variants)
+            failed_count = len(pitches) - len(completed_variants)
             message = (
-                f"已生成 {len(completed_variants)}/{len(PITCH_SHIFTS)} 个音高版本，"
+                f"已生成 {len(completed_variants)}/{len(pitches)} 个音高版本，"
                 f"文件保存在服务器工作区/{workspace_relative(destination_dir)}。"
             )
             if failed_count:
                 message += f"另有 {failed_count} 个版本失败，可查看日志。"
             archive_path = job_dir / "pitch-versions.zip"
             archive_url = None
-            try:
-                build_pitch_archive(archive_path, [
-                    Path(completed_variants[pitch]["output_path"])
-                    for pitch in sorted(completed_variants)
-                ])
-                archive_url = f"/api/jobs/{job_id}/pitches/download-all"
-            except (OSError, RuntimeError, ValueError) as exc:
-                add_log(job_id, f"[ZIP] 打包失败，仍可单独下载已完成的版本：{exc}")
+            # 只选了一个半音时没必要打 ZIP，直接给单曲下载。
+            if len(completed_variants) > 1:
+                try:
+                    build_pitch_archive(archive_path, [
+                        Path(completed_variants[pitch]["output_path"])
+                        for pitch in sorted(completed_variants)
+                    ])
+                    archive_url = f"/api/jobs/{job_id}/pitches/download-all"
+                except (OSError, RuntimeError, ValueError) as exc:
+                    add_log(job_id, f"[ZIP] 打包失败，仍可单独下载已完成的版本：{exc}")
             update_job(
                 job_id,
                 status="completed",
@@ -1328,8 +1373,12 @@ def get_job(job_id: str) -> dict[str, Any]:
             str(pitch): dict(variant)
             for pitch, variant in (job.get("pitch_variants") or {}).items()
         }
+        # 只回本次勾选过的半音；老任务没有 pitches 字段时才回退到全部 25 个。
+        pitch_order = tuple(job.get("pitches") or sorted(
+            (int(pitch) for pitch in pitch_variants), key=lambda p: (abs(p), p)
+        ) or PITCH_SHIFTS)
     payload["pitch_variants"] = []
-    for pitch_shift in PITCH_SHIFTS:
+    for pitch_shift in pitch_order:
         variant = pitch_variants.get(str(pitch_shift), {})
         output_path = Path(variant["output_path"]) if variant.get("output_path") else None
         item = {
