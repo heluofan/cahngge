@@ -428,7 +428,10 @@ def fetch_with_fallback(job_id: str, target: Path) -> None:
             run_step(
                 job_id,
                 "更新 GitHub 项目",
-                ["git", "fetch", "--depth", "1", source, BRANCH],
+                # 浅克隆只取 1 个提交时，git 看不到父提交，会把远端当成
+                # "unrelated histories" 而拒绝快进。取 200 个提交既够快进，
+                # 也能把已经变浅的仓库逐步补深。
+                ["git", "fetch", "--depth", "200", source, BRANCH],
                 target,
                 timeout_seconds=30 * 60,
             )
