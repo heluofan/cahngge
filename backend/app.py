@@ -515,6 +515,10 @@ def create_workspace_folder(payload: dict[str, str]) -> dict[str, Any]:
 def health() -> dict[str, Any]:
     return {
         "ok": True,
+        "pitch_batch_size": len(PITCH_SHIFTS),
+        "pitch_batch_min_semitones": min(PITCH_SHIFTS),
+        "pitch_batch_max_semitones": max(PITCH_SHIFTS),
+        "max_parallel_pitch_variants": MAX_PARALLEL_PITCH_VARIANTS,
         "ffmpeg": shutil.which("ffmpeg") is not None,
         "ffprobe": shutil.which("ffprobe") is not None,
         "seedvc_installed": (SEEDVC_DIR / "inference.py").is_file(),
